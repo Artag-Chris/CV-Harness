@@ -233,7 +233,7 @@ describe('OutreachComposerService', () => {
 
     expect(countWords(es.bodyText)).toBeLessThan(OUTREACH_MAX_WORDS);
     expect(es.bodyText).toContain(CANDIDATE_PROFILE.portfolio_url);
-    expect(es.bodyText.toLowerCase()).toContain('brecha honesta');
+    expect(es.bodyText.toLowerCase()).toContain('fastapi');
   });
 
   it('hace fallback a plantilla si el LLM supera 140 palabras', async () => {
@@ -363,6 +363,13 @@ describe('OutreachVacancyBridgeService', () => {
 
     expect(isLocalColombiaVacancy('Pereira, Colombia')).toBe(true);
     expect(isLocalColombiaVacancy('Remote, US')).toBe(false);
+    expect(
+      isLocalColombiaVacancy(
+        null,
+        null,
+        'https://www.elempleo.com/co/ofertas-trabajo/desarrollador-fullstack-junior-1886811470',
+      ),
+    ).toBe(true);
   });
 
   it('sincroniza por lotes saltando portales terceros, confidenciales y duplicados', async () => {

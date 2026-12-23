@@ -73,7 +73,14 @@ const COLOMBIA_LOCATION_RE =
 
 const AI_HINT_RE = /\b(ai|ia|llm|llms|agent|agente|agentes|rag|pgvector|openai|langchain|machine learning|inteligencia artificial)\b/i;
 
-const SPANISH_HINT_RE = /\b(desarrollador|ingeniero|buscamos|experiencia|remoto|empresa|equipo|vacante|salario|colombia)\b/i;
+const SPANISH_HINT_RE =
+  /\b(desarrollador|ingeniero|buscamos|experiencia|remoto|empresa|equipo|vacante|salario|colombia)\b/i;
+
+const COLOMBIA_PORTAL_URL_RE =
+  /(elempleo\.com\/co|co\.computrabajo\.com|computrabajo\.com\.co|bumeran\.com\.co|glassdoor\.com\.co|magneto365\.com|\.com\.co|\.edu\.co|\.gov\.co)/i;
+
+const BOILERPLATE_HOOK_RE =
+  /^(descripci[oó]n de la oferta|a convenir|contrato a t[eé]rmino|salario|requisitos clave)/i;
 
 export interface VacancySyncOptions {
   limit?: number;
@@ -206,7 +213,11 @@ export class OutreachVacancyBridgeService {
       }
       seenCompanies.add(companyKey);
 
-      const isColombia = isLocalColombiaVacancy(row.location, row.descriptionRaw);
+      const isColombia = isLocalColombiaVacancy(
+        row.location,
+        row.descriptionRaw,
+        row.url,
+      );
       let domain = extractDirectCompanyDomain(row.url);
       let socialLinks: SocialLinksMap = {};
 
@@ -250,10 +261,10 @@ export class OutreachVacancyBridgeService {
           ? 'ai_startup'
           : 'b2b_saas';
 
-      const fact =
-        summary.length >= 20
+      const rawFact =
+        summary.length >= 20 && !BOILERPLATE_HOOK_RE.test(summary)
           ? summary.slice(0, 220)
-          : `Hiring for ${row.title}`;
+          : `Búsqueda activa: ${row.title}`;
 
       targets.push({
         domain,
@@ -265,7 +276,7 @@ export class OutreachVacancyBridgeService {
         detectedStack,
         evidenceHooks: [
           {
-            fact,
+            fact: rawFact,
             url: row.url,
             sourceType: 'vacancy_bridge',
           },
@@ -572,8 +583,12 @@ export function extractDirectCompanyDomain(url: string): string | null {
 export function isLocalColombiaVacancy(
   location: string | null | undefined,
   description?: string | null,
+  url?: string | null,
 ): boolean {
-  return COLOMBIA_LOCATION_RE.test(`${location ?? ''} ${(description ?? '').slice(0, 600)}`);
+  if (url && COLOMBIA_PORTAL_URL_RE.test(url)) return true;
+  return COLOMBIA_LOCATION_RE.test(
+    `${location ?? ''} ${(description ?? '').slice(0, 600)}`,
+  );
 }
 
 function extractVacancyStack(

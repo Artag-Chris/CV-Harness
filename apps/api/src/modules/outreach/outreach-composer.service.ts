@@ -124,7 +124,7 @@ export class OutreachComposerService {
         ? `equipo de ${input.companyName}`
         : `${input.companyName} team`);
 
-    const primaryHook = input.profiled.evidenceHooks[0];
+    const primaryHook = selectBestEvidenceHook(input.profiled.evidenceHooks);
     const [case1, case2] = input.profiled.recommendedCaseStudies;
     const primaryGap = input.profiled.honestGaps[0];
 
@@ -166,6 +166,23 @@ export class OutreachComposerService {
   }
 }
 
+const BOILERPLATE_RE =
+  /^(descripci[oó]n de la oferta|a convenir|contrato a t[eé]rmino|salario|requisitos clave)/i;
+
+function selectBestEvidenceHook(
+  hooks: EvidenceHook[],
+): EvidenceHook | undefined {
+  if (hooks.length === 0) return undefined;
+  const websiteHook = hooks.find(
+    (h) =>
+      (h.sourceType === 'meta_description' || h.sourceType === 'h1') &&
+      !BOILERPLATE_RE.test(h.fact.trim()),
+  );
+  if (websiteHook) return websiteHook;
+  const cleanHook = hooks.find((h) => !BOILERPLATE_RE.test(h.fact.trim()));
+  return cleanHook ?? hooks[0];
+}
+
 function buildInitialBody(
   language: OutreachLanguage,
   recipient: string,
@@ -180,25 +197,25 @@ function buildInitialBody(
 ): string {
   if (language === 'es') {
     const hookSentence = hook
-      ? `Vi que ${companyName} trabaja en: ${trimSnippet(hook.fact, 16)}.`
-      : `Sigo el trabajo de ${companyName} en sistemas de software e IA.`;
+      ? `Me llamó la atención lo que hacen en ${companyName}: ${trimSnippet(hook.fact, 16)}.`
+      : `Estuve revisando el trabajo técnico de ${companyName}.`;
     const gapLine = gap
-      ? `\nBrecha honesta: ${gap.skill} no es mi stack principal en producción frente a TypeScript/NestJS.`
+      ? `\nPara ser transparente: ${gap.skill} no es mi stack principal en producción; mi fuerte es TypeScript/NestJS.`
       : '';
     return [
       `Hola ${recipient},`,
       '',
-      `${hookSentence} Soy ${profile.candidate_name} (Colombia, zona horaria LATAM), enfocado en llevar sistemas de IA a producción.`,
+      `${hookSentence} Soy ${profile.candidate_name}, ingeniero Full-Stack & AI en Colombia (zona horaria LATAM), especializado en llevar sistemas con IA a producción.`,
       '',
-      'Experiencia relevante:',
+      'Dos casos concretos que podrían sumarles:',
       case1Es ? `- ${case1Es}` : '',
       case2Es ? `- ${case2Es}` : '',
       gapLine,
       '',
-      `Casos y arquitectura: ${profile.portfolio_url}`,
-      'Adjunto CV. Abierto a una charla breve si tienen necesidades senior/lead.',
+      `Notas técnicas y casos: ${profile.portfolio_url}`,
+      'Si tienen un reto cercano en backend o IA, feliz de conversar 15 min.',
       '',
-      `Saludos,\n${profile.candidate_name}\n${profile.linkedin_url}`,
+      `Un saludo,\n${profile.candidate_name}\n${profile.linkedin_url}`,
     ]
       .filter((line, idx, arr) => line !== '' || arr[idx - 1] !== '')
       .join('\n')
@@ -206,23 +223,23 @@ function buildInitialBody(
   }
 
   const hookSentence = hook
-    ? `Saw that ${companyName} works on: ${trimSnippet(hook.fact, 16)}.`
+    ? `I came across ${companyName}'s work on ${trimSnippet(hook.fact, 16)}.`
     : `Been following ${companyName}'s engineering work.`;
   const gapLine = gap
-    ? `\nDeclaring gaps honestly: ${gap.skill} is not my primary production stack compared to TypeScript/NestJS.`
+    ? `\nQuick note on fit: ${gap.skill} isn't my primary production stack compared to TypeScript/NestJS.`
     : '';
   return [
     `Hi ${recipient},`,
     '',
-    `${hookSentence} I'm ${profile.candidate_name} (Colombia, LATAM time zones), focused on taking AI systems into production.`,
+    `${hookSentence} I'm ${profile.candidate_name}, a Full-Stack & AI Engineer based in Colombia (LATAM time zones), focused on shipping reliable AI systems to production.`,
     '',
-    'Relevant experience:',
+    'Two relevant builds:',
     case1En ? `- ${case1En}` : '',
     case2En ? `- ${case2En}` : '',
     gapLine,
     '',
-    `Portfolio: ${profile.portfolio_url}`,
-    'Resume attached. Open to a brief chat if you have upcoming senior/lead needs.',
+    `Architecture notes: ${profile.portfolio_url}`,
+    'Open to a quick 15-min chat if you have senior/lead needs coming up.',
     '',
     `Best,\n${profile.candidate_name}\n${profile.linkedin_url}`,
   ]
