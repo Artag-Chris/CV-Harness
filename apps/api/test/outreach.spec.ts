@@ -15,6 +15,7 @@ import {
   isLocalColombiaVacancy,
   isThirdPartyJobBoard,
   pickCompanyDomainFromSearchHtml,
+  pickSignalsFromSerperResults,
 } from '../src/modules/outreach/outreach-vacancy-bridge.service';
 import { toSocialsCsv } from '../src/modules/outreach/outreach-socials';
 import {
@@ -490,5 +491,20 @@ describe('OutreachVacancyBridgeService', () => {
     expect(csv).toContain('company_name,domain,segment');
     expect(csv).toContain('https://www.instagram.com/smart_idiomas');
     expect(csv).toContain('https://co.linkedin.com/company/smart-idiomas');
+  });
+
+  it('resuelve dominio oficial y redes sociales desde JSON de Serper.dev', () => {
+    const res = pickSignalsFromSerperResults(
+      [
+        { link: 'https://co.computrabajo.com/empresas/smart' },
+        { link: 'https://smart.edu.co/contacto' },
+        { link: 'https://www.instagram.com/smart_idiomas/' },
+        { link: 'https://co.linkedin.com/company/academia-smart' },
+      ],
+      'Academia de Idioma Smart',
+    );
+    expect(res.domain).toBe('smart.edu.co');
+    expect(res.socialLinks.instagram).toBe('https://www.instagram.com/smart_idiomas');
+    expect(res.socialLinks.linkedin).toBe('https://co.linkedin.com/company/academia-smart');
   });
 });

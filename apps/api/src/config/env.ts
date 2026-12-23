@@ -48,6 +48,9 @@ const envSchema = z.object({
   OUTREACH_VACANCY_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(15).default(360),
   OUTREACH_VACANCY_SYNC_BATCH: z.coerce.number().int().min(1).max(25).default(5),
   OUTREACH_VACANCY_SYNC_MIN_SCORE: z.coerce.number().int().min(0).max(100).default(65),
+  // API oficial de búsqueda JSON (Serper.dev) para resolver dominios y redes
+  // sociales de empresas que vienen de portales terceros (Computrabajo, LinkedIn, etc.).
+  SERPER_API_KEY: z.string().default(''),
   FIXTURE_BASE_URL: z.string().default('http://localhost:8090'),
   LLM_PROVIDER: z.enum(['auto', 'groq', 'deepseek', 'mock']).default('auto'),
   EMBEDDING_PROVIDER: z.enum(['auto', 'openai', 'mock']).default('auto'),

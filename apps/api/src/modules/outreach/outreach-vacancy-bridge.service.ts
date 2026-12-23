@@ -336,6 +336,7 @@ export class OutreachVacancyBridgeService {
   /**
    * Cuando la vacante viene de un portal tercero (Computrabajo, LinkedIn, etc.),
    * busca el dominio oficial y las redes sociales públicas de la empresa.
+   * Usa Serper.dev (Google Search JSON API) si SERPER_API_KEY está configurada.
    */
   async resolveCompanySignals(
     companyName: string,
@@ -344,6 +345,14 @@ export class OutreachVacancyBridgeService {
     const query = isColombia
       ? `${companyName} Colombia sitio oficial`
       : `${companyName} official website`;
+
+    if (env.SERPER_API_KEY.length > 0) {
+      const fromSerper = await this.searchViaSerper(query, companyName, isColombia);
+      if (fromSerper.domain || Object.keys(fromSerper.socialLinks).length > 0) {
+        return fromSerper;
+      }
+    }
+
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5000);
@@ -375,6 +384,88 @@ export class OutreachVacancyBridgeService {
       return { domain: null, socialLinks: {} };
     }
   }
+
+  private async searchViaSerper(
+    query: string,
+    companyName: string,
+    isColombia: boolean,
+  ): Promise<{ domain: string | null; socialLinks: SocialLinksMap }> {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'X-API-KEY': env.SERPER_API_KEY,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          q: query,
+          gl: isColombia ? 'co' : 'us',
+          hl: isColombia ? 'es' : 'en',
+          num: 10,
+        }),
+      }).finally(() => clearTimeout(timeout));
+
+      if (!res.ok) {
+        this.logger.warn(
+          { msg: 'Serper search respondió error HTTP', status: res.status, companyName },
+          OutreachVacancyBridgeService.name,
+        );
+        return { domain: null, socialLinks: {} };
+      }
+
+      const data = (await res.json()) as {
+        organic?: Array<{ link?: string; title?: string }>;
+      };
+      return pickSignalsFromSerperResults(data.organic ?? [], companyName);
+    } catch (err) {
+      this.logger.warn(
+        {
+          msg: 'falló llamada a Serper.dev',
+          companyName,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        OutreachVacancyBridgeService.name,
+      );
+      return { domain: null, socialLinks: {} };
+    }
+  }
+}
+
+export function pickSignalsFromSerperResults(
+  organic: Array<{ link?: string; title?: string }>,
+  companyName: string,
+): { domain: string | null; socialLinks: SocialLinksMap } {
+  const candidates: string[] = [];
+  const socialLinks: SocialLinksMap = {};
+
+  for (const item of organic) {
+    const link = item.link?.trim();
+    if (!link) continue;
+
+    const classified = classifySocialUrl(link);
+    if (classified && !socialLinks[classified.platform]) {
+      socialLinks[classified.platform] = classified.url;
+    }
+
+    try {
+      const parsed = new URL(link);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+      const domain = normalizeDomain(parsed.hostname);
+      if (!domain || !domain.includes('.')) continue;
+      if (isThirdPartyJobBoard(domain) || isNoiseDomain(domain)) continue;
+      if (!candidates.includes(domain)) candidates.push(domain);
+    } catch {
+      /* ignore invalid link */
+    }
+  }
+
+  return {
+    domain: pickBestDomain(candidates, companyName),
+    socialLinks,
+  };
 }
 
 export function extractSocialLinksFromSearchHtml(html: string): SocialLinksMap {
@@ -415,6 +506,10 @@ export function pickCompanyDomainFromSearchHtml(
     }
   });
 
+  return pickBestDomain(candidates, companyName);
+}
+
+function pickBestDomain(candidates: string[], companyName: string): string | null {
   if (candidates.length === 0) return null;
 
   const keywords = companyName
