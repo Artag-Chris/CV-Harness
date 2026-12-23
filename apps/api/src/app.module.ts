@@ -24,6 +24,7 @@ import { InterviewModule } from './modules/interview/interview.module';
 import { DedupModule } from './modules/dedup/dedup.module';
 import { AppConfigModule } from './modules/app-config/app-config.module';
 import { UsageModule } from './modules/usage/usage.module';
+import { OutreachModule } from './modules/outreach/outreach.module';
 
 @Module({
   imports: [
@@ -50,6 +51,7 @@ import { UsageModule } from './modules/usage/usage.module';
     DedupModule,
     AppConfigModule,
     UsageModule,
+    OutreachModule,
     HealthModule,
   ],
 })

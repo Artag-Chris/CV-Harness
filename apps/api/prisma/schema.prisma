@@ -472,3 +472,69 @@ model AdminUser {
   passwordHash String
   createdAt    DateTime @default(now())
 }
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Hidden Market Radar & Honest-Fit Cold Outreach (Stage 8)
+// Tablas desacopladas del pipeline existente de vacantes públicas.
+// ─────────────────────────────────────────────────────────────────────────────
+
+model OutreachCompany {
+  id               String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  domain           String   @unique
+  companyName      String   @map("company_name")
+  websiteUrl       String   @map("website_url")
+  countryRegion    String?  @map("country_region")
+  language         String   @default("en")
+  segment          String
+  detectedStack    Json     @default("[]") @map("detected_stack")
+  evidenceHooks    Json     @default("[]") @map("evidence_hooks")
+  contactEmail     String?  @map("contact_email")
+  contactName      String?  @map("contact_name")
+  contactRole      String?  @map("contact_role")
+  fitScore         Int      @map("fit_score")
+  matchedStrengths Json     @default("[]") @map("matched_strengths")
+  honestGaps       Json     @default("[]") @map("honest_gaps")
+  sourceQuery      String?  @map("source_query")
+  status           String   @default("discovered")
+  createdAt        DateTime @default(now()) @map("created_at") @db.Timestamptz(6)
+  updatedAt        DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamptz(6)
+
+  drafts OutreachDraft[]
+
+  @@index([status, fitScore(sort: Desc)], map: "idx_outreach_companies_status_score")
+  @@map("outreach_companies")
+}
+
+model OutreachDraft {
+  id                   String    @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  companyId            String    @map("company_id") @db.Uuid
+  sequenceStep         Int       @default(1) @map("sequence_step")
+  language             String
+  subject              String
+  bodyText             String    @map("body_text")
+  recommendedCvVariant String?   @map("recommended_cv_variant")
+  artagCaseStudyUrl    String?   @map("artag_case_study_url")
+  approvalStatus       String    @default("pending_review") @map("approval_status")
+  approvedAt           DateTime? @map("approved_at") @db.Timestamptz(6)
+  sentAt               DateTime? @map("sent_at") @db.Timestamptz(6)
+  externalMessageId    String?   @map("external_message_id")
+  createdAt            DateTime  @default(now()) @map("created_at") @db.Timestamptz(6)
+
+  company OutreachCompany @relation(fields: [companyId], references: [id], onDelete: Cascade)
+  events  OutreachEvent[]
+
+  @@index([approvalStatus, createdAt(sort: Desc)], map: "idx_outreach_drafts_approval")
+  @@map("outreach_drafts")
+}
+
+model OutreachEvent {
+  id         String   @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  draftId    String   @map("draft_id") @db.Uuid
+  eventType  String   @map("event_type")
+  notes      String?
+  occurredAt DateTime @default(now()) @map("occurred_at") @db.Timestamptz(6)
+
+  draft OutreachDraft @relation(fields: [draftId], references: [id], onDelete: Cascade)
+
+  @@map("outreach_events")
+}

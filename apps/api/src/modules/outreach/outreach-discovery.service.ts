@@ -1,0 +1,302 @@
+import { Injectable } from '@nestjs/common';
+import * as cheerio from 'cheerio';
+import { JsonLogger } from '../../common/json-logger.service';
+import { PrismaService } from '../../common/prisma.service';
+import { TECH_DICTIONARY } from '../../common/tech-dictionary';
+import {
+  DiscoveryTargetInput,
+  EvidenceHook,
+  OUTREACH_DEDUP_DAYS,
+  OutreachLanguage,
+  OutreachSegment,
+  normalizeDomain,
+} from './outreach.types';
+
+export interface DiscoveredCompanyCandidate {
+  domain: string;
+  companyName: string;
+  websiteUrl: string;
+  countryRegion: string | null;
+  language: OutreachLanguage;
+  segment: OutreachSegment;
+  detectedStack: string[];
+  evidenceHooks: EvidenceHook[];
+  contactEmail: string | null;
+  contactName: string | null;
+  contactRole: string | null;
+  sourceQuery: string | null;
+}
+
+export interface SkippedTarget {
+  domain: string;
+  reason: 'duplicate_within_90_days' | 'already_in_outreach' | 'invalid_domain';
+  existingCompanyId?: string;
+}
+
+const SPANISH_HINT_WORDS = /\b(nosotros|servicios|ingenier[íi]a|software|inteligencia|artificial|soluciones|equipo|contacto|desarrollo)\b/i;
+
+/**
+ * Radar de descubrimiento de empresas del mercado oculto.
+ * Soporta ingesta manual de dominios (con evidencia ya recopilada) y extracción
+ * ligera opcional desde el HTML público de la web para detectar stack y hooks.
+ */
+@Injectable()
+export class OutreachDiscoveryService {
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly logger: JsonLogger,
+  ) {}
+
+  async discover(
+    targets: DiscoveryTargetInput[],
+    defaultSourceQuery?: string,
+    now: Date = new Date(),
+  ): Promise<{
+    candidates: DiscoveredCompanyCandidate[];
+    skipped: SkippedTarget[];
+  }> {
+    const candidates: DiscoveredCompanyCandidate[] = [];
+    const skipped: SkippedTarget[] = [];
+    const seenInBatch = new Set<string>();
+    const cutoff = new Date(
+      now.getTime() - OUTREACH_DEDUP_DAYS * 24 * 60 * 60 * 1000,
+    );
+
+    for (const target of targets) {
+      const domain = normalizeDomain(target.domain);
+      if (!domain || !domain.includes('.')) {
+        skipped.push({ domain: target.domain, reason: 'invalid_domain' });
+        continue;
+      }
+
+      if (seenInBatch.has(domain)) {
+        skipped.push({ domain, reason: 'duplicate_within_90_days' });
+        continue;
+      }
+      seenInBatch.add(domain);
+
+      const existing = await this.prisma.outreachCompany.findUnique({
+        where: { domain },
+        select: {
+          id: true,
+          status: true,
+          updatedAt: true,
+          drafts: {
+            select: { sentAt: true, createdAt: true },
+            orderBy: { createdAt: 'desc' },
+            take: 1,
+          },
+        },
+      });
+
+      if (existing) {
+        const lastActivity =
+          existing.drafts[0]?.sentAt ??
+          existing.drafts[0]?.createdAt ??
+          existing.updatedAt;
+        if (existing.status === 'in_outreach' || existing.status === 'replied') {
+          skipped.push({
+            domain,
+            reason: 'already_in_outreach',
+            existingCompanyId: existing.id,
+          });
+          continue;
+        }
+        if (lastActivity >= cutoff) {
+          skipped.push({
+            domain,
+            reason: 'duplicate_within_90_days',
+            existingCompanyId: existing.id,
+          });
+          continue;
+        }
+      }
+
+      const websiteUrl =
+        target.websiteUrl ?? `https://${domain}`;
+      const fetched = target.fetchWebsite
+        ? await this.fetchWebsiteSignals(websiteUrl)
+        : null;
+
+      const detectedStack = mergeUniqueStrings([
+        ...(target.detectedStack ?? []),
+        ...(fetched?.detectedStack ?? []),
+      ]);
+
+      const validHooks = filterVerifiableHooks([
+        ...(target.evidenceHooks ?? []),
+        ...(fetched?.evidenceHooks ?? []),
+      ]);
+
+      const companyName =
+        target.companyName?.trim() ||
+        fetched?.companyName ||
+        domainToCompanyName(domain);
+
+      const language: OutreachLanguage =
+        target.language ?? fetched?.language ?? 'en';
+
+      candidates.push({
+        domain,
+        companyName,
+        websiteUrl,
+        countryRegion: target.countryRegion ?? null,
+        language,
+        segment: target.segment,
+        detectedStack,
+        evidenceHooks: validHooks,
+        contactEmail: target.contactEmail ?? null,
+        contactName: target.contactName ?? null,
+        contactRole: target.contactRole ?? null,
+        sourceQuery: target.sourceQuery ?? defaultSourceQuery ?? null,
+      });
+    }
+
+    return { candidates, skipped };
+  }
+
+  /** Extrae señales públicas (título, meta description, stack conocido) sin fallar el lote. */
+  async fetchWebsiteSignals(url: string): Promise<{
+    companyName?: string;
+    detectedStack: string[];
+    evidenceHooks: EvidenceHook[];
+    language: OutreachLanguage;
+  }> {
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'user-agent': 'CVHarness-OutreachRadar/1.0 (+https://www.artagdev.com.co)',
+          accept: 'text/html,application/xhtml+xml',
+        },
+      }).finally(() => clearTimeout(timeout));
+
+      if (!res.ok) {
+        return { detectedStack: [], evidenceHooks: [], language: 'en' };
+      }
+
+      const html = await res.text();
+      return parseHtmlSignals(html, url);
+    } catch (err) {
+      this.logger.warn(
+        {
+          msg: 'no se pudo leer HTML público en discovery',
+          url,
+          error: err instanceof Error ? err.message : String(err),
+        },
+        OutreachDiscoveryService.name,
+      );
+      return { detectedStack: [], evidenceHooks: [], language: 'en' };
+    }
+  }
+}
+
+export function parseHtmlSignals(
+  html: string,
+  sourceUrl: string,
+): {
+  companyName?: string;
+  detectedStack: string[];
+  evidenceHooks: EvidenceHook[];
+  language: OutreachLanguage;
+} {
+  const $ = cheerio.load(html);
+  const title = $('title').first().text().trim();
+  const metaDesc = (
+    $('meta[name="description"]').attr('content') ??
+    $('meta[property="og:description"]').attr('content') ??
+    ''
+  ).trim();
+  const h1 = $('h1').first().text().trim();
+  const langAttr = ($('html').attr('lang') ?? '').toLowerCase();
+
+  $('script, style, noscript').remove();
+  const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
+  const lowered = `${title} ${metaDesc} ${h1} ${bodyText}`.toLowerCase();
+
+  const detectedStack = TECH_DICTIONARY.filter((tech) => {
+    const escaped = tech.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(^|[^a-z0-9])${escaped}([^a-z0-9]|$)`, 'i');
+    return re.test(lowered);
+  });
+
+  const evidenceHooks: EvidenceHook[] = [];
+  if (metaDesc.length >= 20) {
+    evidenceHooks.push({
+      fact: metaDesc.slice(0, 220),
+      url: sourceUrl,
+      sourceType: 'meta_description',
+    });
+  } else if (h1.length >= 10) {
+    evidenceHooks.push({
+      fact: h1.slice(0, 180),
+      url: sourceUrl,
+      sourceType: 'h1',
+    });
+  }
+
+  const language: OutreachLanguage = langAttr.startsWith('es')
+    ? 'es'
+    : SPANISH_HINT_WORDS.test(`${title} ${metaDesc} ${h1}`)
+      ? 'es'
+      : 'en';
+
+  const companyName = title
+    ? title.split(/[|\-–—]/)[0].trim().slice(0, 80)
+    : undefined;
+
+  return {
+    companyName: companyName || undefined,
+    detectedStack: [...new Set(detectedStack)],
+    evidenceHooks: filterVerifiableHooks(evidenceHooks),
+    language,
+  };
+}
+
+export function filterVerifiableHooks(hooks: EvidenceHook[]): EvidenceHook[] {
+  const seen = new Set<string>();
+  const result: EvidenceHook[] = [];
+  for (const hook of hooks) {
+    const fact = hook.fact?.trim();
+    const url = hook.url?.trim();
+    if (!fact || !url) continue;
+    try {
+      const parsed = new URL(url);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') continue;
+    } catch {
+      continue;
+    }
+    const key = `${fact.toLowerCase()}|${url.toLowerCase()}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    result.push({
+      fact,
+      url,
+      ...(hook.sourceType ? { sourceType: hook.sourceType } : {}),
+    });
+  }
+  return result;
+}
+
+function mergeUniqueStrings(items: string[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const item of items) {
+    const clean = item.trim().toLowerCase();
+    if (!clean || seen.has(clean)) continue;
+    seen.add(clean);
+    result.push(clean);
+  }
+  return result;
+}
+
+function domainToCompanyName(domain: string): string {
+  const label = domain.split('.')[0] ?? domain;
+  return label
+    .split(/[-_]+/)
+    .filter(Boolean)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(' ');
+}

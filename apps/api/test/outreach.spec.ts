@@ -1,0 +1,313 @@
+import { BadRequestException, ConflictException } from '@nestjs/common';
+import { describe, expect, it } from 'vitest';
+import { OutreachComposerService } from '../src/modules/outreach/outreach-composer.service';
+import {
+  OutreachDiscoveryService,
+  filterVerifiableHooks,
+  parseHtmlSignals,
+} from '../src/modules/outreach/outreach-discovery.service';
+import { OutreachProfilerService } from '../src/modules/outreach/outreach-profiler.service';
+import { OutreachService } from '../src/modules/outreach/outreach.service';
+import {
+  CANDIDATE_PROFILE,
+  OUTREACH_DAILY_SEND_LIMIT,
+  OUTREACH_MAX_WORDS,
+  countWords,
+  normalizeDomain,
+} from '../src/modules/outreach/outreach.types';
+
+const noopLogger = {
+  log: () => {},
+  warn: () => {},
+  error: () => {},
+};
+
+const mockLlm = (result: Record<string, unknown> | null = null) => ({
+  name: 'mock',
+  json: () => Promise.resolve(result),
+});
+
+describe('OutreachDiscoveryService', () => {
+  it('normaliza dominios y filtra evidence hooks sin URL válida', () => {
+    expect(normalizeDomain('https://www.Example.COM/careers?ref=1')).toBe('example.com');
+    const valid = filterVerifiableHooks([
+      { fact: 'Builds AI workflows', url: 'https://example.com/ai' },
+      { fact: 'Invalid url hook', url: 'ftp://example.com/bad' },
+      { fact: 'Builds AI workflows', url: 'https://example.com/ai' },
+    ]);
+    expect(valid).toHaveLength(1);
+    expect(valid[0].url).toBe('https://example.com/ai');
+  });
+
+  it('extrae stack y señales desde HTML público', () => {
+    const html = `
+      <html lang="es">
+        <head>
+          <title>Taller IA | Ingeniería</title>
+          <meta name="description" content="Construimos agentes de inteligencia artificial con NestJS, PostgreSQL y Redis." />
+        </head>
+        <body><h1>Soluciones en producción</h1><p>Usamos TypeScript, pgvector y BullMQ.</p></body>
+      </html>`;
+    const signals = parseHtmlSignals(html, 'https://talleria.co');
+    expect(signals.language).toBe('es');
+    expect(signals.companyName).toBe('Taller IA');
+    expect(signals.detectedStack).toEqual(
+      expect.arrayContaining(['nestjs', 'postgresql', 'redis', 'typescript', 'pgvector', 'bullmq']),
+    );
+    expect(signals.evidenceHooks[0]?.url).toBe('https://talleria.co');
+  });
+
+  it('aplica deduplicación estricta de 90 días', async () => {
+    const recent = new Date('2026-12-01T00:00:00Z');
+    const now = new Date('2026-12-23T00:00:00Z');
+    const prisma = {
+      outreachCompany: {
+        findUnique: ({ where }: { where: { domain: string } }) => {
+          if (where.domain === 'recent.io') {
+            return Promise.resolve({
+              id: 'c1',
+              status: 'qualified',
+              updatedAt: recent,
+              drafts: [{ sentAt: null, createdAt: recent }],
+            });
+          }
+          return Promise.resolve(null);
+        },
+      },
+    };
+    const service = new OutreachDiscoveryService(prisma as never, noopLogger as never);
+    const res = await service.discover(
+      [
+        { domain: 'recent.io', segment: 'ai_startup' },
+        { domain: 'fresh.io', segment: 'nearshore_studio' },
+        { domain: 'fresh.io', segment: 'nearshore_studio' },
+      ],
+      'seed-q1',
+      now,
+    );
+    expect(res.candidates.map((c) => c.domain)).toEqual(['fresh.io']);
+    expect(res.skipped).toHaveLength(2);
+    expect(res.skipped[0].reason).toBe('duplicate_within_90_days');
+  });
+});
+
+describe('OutreachProfilerService', () => {
+  it('calcula fit_score >= 70, matched_strengths y honest_gaps con citas reales', async () => {
+    const profiler = new OutreachProfilerService(mockLlm(null) as never);
+    const result = await profiler.profileCompany({
+      domain: 'acme-ai.io',
+      companyName: 'Acme AI',
+      websiteUrl: 'https://acme-ai.io',
+      countryRegion: 'US',
+      language: 'en',
+      segment: 'ai_startup',
+      detectedStack: ['nestjs', 'typescript', 'postgresql', 'pgvector', 'python'],
+      evidenceHooks: [
+        { fact: 'Builds B2B AI agents for logistics teams', url: 'https://acme-ai.io/platform' },
+      ],
+      contactEmail: 'cto@acme-ai.io',
+      contactName: 'Alex',
+      contactRole: 'CTO',
+      sourceQuery: 'ai startup',
+    });
+
+    expect(result.fitScore).toBeGreaterThanOrEqual(70);
+    expect(result.fitScore).toBeLessThanOrEqual(100);
+    expect(result.qualified).toBe(true);
+    expect(result.status).toBe('qualified');
+    expect(result.matchedStrengths.map((s) => s.skill)).toContain('nestjs');
+    expect(result.honestGaps.map((g) => g.skill)).toEqual(['python']);
+    expect(result.honestGaps[0].evidenceUrl).toBe('https://acme-ai.io/platform');
+    expect(result.recommendedCaseStudies).toHaveLength(2);
+    expect(result.source).toBe('rules');
+  });
+
+  it('ignora alucinaciones del LLM que citen skills fuera del perfil confirmado', async () => {
+    const profiler = new OutreachProfilerService(
+      mockLlm({
+        fit_score: 82,
+        matched_strengths: [
+          { skill: 'kubernetes', caseStudy: 'Fake', evidenceUrl: 'https://fake.com' },
+          { skill: 'nestjs', caseStudy: 'Atiende', evidenceUrl: 'https://acme.io/about' },
+        ],
+        honest_gaps: [
+          { skill: 'elixir', note: 'Not primary stack', evidenceUrl: 'https://acme.io/about' },
+        ],
+      }) as never,
+    );
+
+    const result = await profiler.profileCompany({
+      domain: 'acme.io',
+      companyName: 'Acme',
+      websiteUrl: 'https://acme.io',
+      countryRegion: 'US',
+      language: 'en',
+      segment: 'b2b_saas',
+      detectedStack: ['nestjs', 'elixir'],
+      evidenceHooks: [{ fact: 'Uses Elixir and NestJS', url: 'https://acme.io/about' }],
+      contactEmail: null,
+      contactName: null,
+      contactRole: null,
+      sourceQuery: null,
+    });
+
+    expect(result.source).toBe('llm');
+    expect(result.matchedStrengths.map((s) => s.skill)).toEqual(['nestjs']);
+    expect(result.honestGaps.map((g) => g.skill)).toEqual(['elixir']);
+  });
+});
+
+describe('OutreachComposerService', () => {
+  it('genera borradores <140 palabras en EN y ES con UTM y honest gap', async () => {
+    const profiler = new OutreachProfilerService(mockLlm(null) as never);
+    const profiled = await profiler.profileCompany({
+      domain: 'acme-ai.io',
+      companyName: 'Acme AI',
+      websiteUrl: 'https://acme-ai.io',
+      countryRegion: 'US',
+      language: 'en',
+      segment: 'ai_startup',
+      detectedStack: ['nestjs', 'typescript', 'postgresql', 'pgvector', 'fastapi'],
+      evidenceHooks: [{ fact: 'Builds production AI workflows for ops', url: 'https://acme-ai.io' }],
+      contactEmail: 'founder@acme-ai.io',
+      contactName: 'Sam',
+      contactRole: 'Founder',
+      sourceQuery: null,
+    });
+
+    const composer = new OutreachComposerService(mockLlm(null) as never);
+    const en = await composer.compose({
+      companyName: 'Acme AI',
+      contactName: 'Sam',
+      language: 'en',
+      profiled,
+    });
+    const es = await composer.compose({
+      companyName: 'Acme AI',
+      contactName: 'Sam',
+      language: 'es',
+      profiled,
+    });
+
+    expect(countWords(en.bodyText)).toBeLessThan(OUTREACH_MAX_WORDS);
+    expect(en.bodyText).toContain(CANDIDATE_PROFILE.portfolio_url);
+    expect(en.bodyText.toLowerCase()).toContain('fastapi');
+
+    expect(countWords(es.bodyText)).toBeLessThan(OUTREACH_MAX_WORDS);
+    expect(es.bodyText).toContain(CANDIDATE_PROFILE.portfolio_url);
+    expect(es.bodyText.toLowerCase()).toContain('brecha honesta');
+  });
+
+  it('hace fallback a plantilla si el LLM supera 140 palabras', async () => {
+    const longBody = `${'word '.repeat(150)} ${CANDIDATE_PROFILE.portfolio_url}`;
+    const composer = new OutreachComposerService(
+      mockLlm({ subject: 'Long', body_text: longBody }) as never,
+    );
+    const draft = await composer.compose({
+      companyName: 'Acme',
+      language: 'en',
+      profiled: {
+        fitScore: 80,
+        matchedStrengths: [],
+        honestGaps: [],
+        evidenceHooks: [{ fact: 'Ships B2B SaaS', url: 'https://acme.io' }],
+        recommendedCaseStudies: CANDIDATE_PROFILE.case_studies.slice(0, 2),
+        recommendedCvVariant: 'ai_systems_backend',
+        qualified: true,
+        status: 'qualified',
+        source: 'rules',
+      },
+    });
+    expect(draft.source).toBe('template');
+    expect(countWords(draft.bodyText)).toBeLessThan(OUTREACH_MAX_WORDS);
+  });
+});
+
+describe('OutreachService human-in-the-loop gate', () => {
+  function makePrisma(initialDraft: Record<string, unknown>, sentToday = 0) {
+    const events: Record<string, unknown>[] = [];
+    const companyUpdates: Record<string, unknown>[] = [];
+    let draftState = { ...initialDraft };
+
+    return {
+      events,
+      companyUpdates,
+      getDraft: () => draftState,
+      prisma: {
+        outreachDraft: {
+          findUnique: () => Promise.resolve({ ...draftState }),
+          update: ({ data }: { data: Record<string, unknown> }) => {
+            draftState = { ...draftState, ...data };
+            return Promise.resolve({ ...draftState });
+          },
+          count: () => Promise.resolve(sentToday),
+        },
+        outreachEvent: {
+          create: ({ data }: { data: Record<string, unknown> }) => {
+            events.push(data);
+            return Promise.resolve({ id: `ev-${events.length}`, ...data });
+          },
+        },
+        outreachCompany: {
+          update: ({ data }: { data: Record<string, unknown> }) => {
+            companyUpdates.push(data);
+            return Promise.resolve(data);
+          },
+        },
+      },
+    };
+  }
+
+  it('solo aprueba borradores en pending_review y bloquea mark-sent sin aprobar', async () => {
+    const store = makePrisma({
+      id: 'd1',
+      companyId: 'c1',
+      subject: 'Hello',
+      bodyText: 'Short honest outreach body under limit.',
+      approvalStatus: 'pending_review',
+    });
+    const service = new OutreachService(
+      store.prisma as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      noopLogger as never,
+    );
+
+    await expect(service.markDraftSent('d1')).rejects.toBeInstanceOf(ConflictException);
+
+    const approved = await service.approveDraft('d1');
+    expect(approved.approvalStatus).toBe('approved');
+    await expect(service.approveDraft('d1')).rejects.toBeInstanceOf(ConflictException);
+
+    const sent = await service.markDraftSent('d1', { externalMessageId: 'msg-123' });
+    expect(sent.approvalStatus).toBe('sent');
+    expect(store.events[0]?.eventType).toBe('sent');
+    expect(store.companyUpdates[0]?.status).toBe('in_outreach');
+  });
+
+  it('respeta el límite diario seguro de envíos y registra respuestas', async () => {
+    const store = makePrisma(
+      {
+        id: 'd2',
+        companyId: 'c2',
+        subject: 'Hello',
+        bodyText: 'Short honest outreach body.',
+        approvalStatus: 'approved',
+      },
+      OUTREACH_DAILY_SEND_LIMIT,
+    );
+    const service = new OutreachService(
+      store.prisma as never,
+      {} as never,
+      {} as never,
+      {} as never,
+      noopLogger as never,
+    );
+
+    await expect(service.markDraftSent('d2')).rejects.toBeInstanceOf(BadRequestException);
+
+    await service.recordEvent('d2', 'replied_positive', 'Wants intro call next week');
+    expect(store.companyUpdates[0]?.status).toBe('replied');
+  });
+});
