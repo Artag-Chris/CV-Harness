@@ -9,6 +9,10 @@ import {
   mergeSocialLinks,
 } from './outreach-socials';
 import {
+  extractEmailsFromText,
+  pickBestCompanyEmail,
+} from './outreach-emails';
+import {
   DiscoveryTargetInput,
   EvidenceHook,
   OUTREACH_DEDUP_DAYS,
@@ -147,6 +151,11 @@ export class OutreachDiscoveryService {
       const language: OutreachLanguage =
         target.language ?? fetched?.language ?? 'en';
 
+      const contactEmail =
+        target.contactEmail?.trim() ||
+        fetched?.contactEmail ||
+        null;
+
       candidates.push({
         domain,
         companyName,
@@ -157,7 +166,7 @@ export class OutreachDiscoveryService {
         detectedStack,
         evidenceHooks: validHooks,
         socialLinks,
-        contactEmail: target.contactEmail ?? null,
+        contactEmail,
         contactName: target.contactName ?? null,
         contactRole: target.contactRole ?? null,
         sourceQuery: target.sourceQuery ?? defaultSourceQuery ?? null,
@@ -167,12 +176,13 @@ export class OutreachDiscoveryService {
     return { candidates, skipped };
   }
 
-  /** Extrae señales públicas (título, meta description, stack conocido) sin fallar el lote. */
+  /** Extrae señales públicas (título, meta description, stack, redes y email) sin fallar el lote. */
   async fetchWebsiteSignals(url: string): Promise<{
     companyName?: string;
     detectedStack: string[];
     evidenceHooks: EvidenceHook[];
     socialLinks: SocialLinksMap;
+    contactEmail: string | null;
     language: OutreachLanguage;
   }> {
     try {
@@ -187,11 +197,27 @@ export class OutreachDiscoveryService {
       }).finally(() => clearTimeout(timeout));
 
       if (!res.ok) {
-        return { detectedStack: [], evidenceHooks: [], socialLinks: {}, language: 'en' };
+        return {
+          detectedStack: [],
+          evidenceHooks: [],
+          socialLinks: {},
+          contactEmail: null,
+          language: 'en',
+        };
       }
 
       const html = await res.text();
-      return parseHtmlSignals(html, url);
+      const signals = parseHtmlSignals(html, url);
+
+      if (!signals.contactEmail) {
+        const domain = normalizeDomain(url);
+        const subpageEmail = await this.probeContactSubpages(url, domain);
+        if (subpageEmail) {
+          signals.contactEmail = subpageEmail;
+        }
+      }
+
+      return signals;
     } catch (err) {
       this.logger.warn(
         {
@@ -201,9 +227,76 @@ export class OutreachDiscoveryService {
         },
         OutreachDiscoveryService.name,
       );
-      return { detectedStack: [], evidenceHooks: [], socialLinks: {}, language: 'en' };
+      return {
+        detectedStack: [],
+        evidenceHooks: [],
+        socialLinks: {},
+        contactEmail: null,
+        language: 'en',
+      };
     }
   }
+
+  private async probeContactSubpages(
+    baseUrl: string,
+    companyDomain: string,
+  ): Promise<string | null> {
+    const paths = [
+      '/contacto',
+      '/contact',
+      '/trabaja-con-nosotros',
+      '/careers',
+      '/nosotros',
+      '/about',
+    ];
+    let origin: string;
+    try {
+      origin = new URL(baseUrl).origin;
+    } catch {
+      return null;
+    }
+
+    for (const path of paths) {
+      try {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 3000);
+        const res = await fetch(`${origin}${path}`, {
+          signal: controller.signal,
+          headers: {
+            'user-agent': 'CVHarness-OutreachRadar/1.0 (+https://www.artagdev.com.co)',
+            accept: 'text/html',
+          },
+        }).finally(() => clearTimeout(timeout));
+        if (!res.ok) continue;
+        const html = await res.text();
+        const found = extractEmailsFromHtml(html, companyDomain);
+        if (found) return found;
+      } catch {
+        /* ignore subpage timeout/network errors */
+      }
+    }
+    return null;
+  }
+}
+
+export function extractEmailsFromHtml(
+  html: string,
+  companyDomain: string,
+): string | null {
+  const $ = cheerio.load(html);
+  const collected: string[] = [];
+
+  $('a[href^="mailto:"]').each((_, el) => {
+    const href = $(el).attr('href') ?? '';
+    const rawEmail = href.replace(/^mailto:/i, '').split('?')[0];
+    if (rawEmail) collected.push(...extractEmailsFromText(rawEmail));
+  });
+
+  $('script, style, noscript').remove();
+  const text = $('body').text();
+  collected.push(...extractEmailsFromText(text));
+
+  return pickBestCompanyEmail([...new Set(collected)], companyDomain);
 }
 
 export function parseHtmlSignals(
@@ -214,6 +307,7 @@ export function parseHtmlSignals(
   detectedStack: string[];
   evidenceHooks: EvidenceHook[];
   socialLinks: SocialLinksMap;
+  contactEmail: string | null;
   language: OutreachLanguage;
 } {
   const $ = cheerio.load(html);
@@ -236,6 +330,9 @@ export function parseHtmlSignals(
       socialLinks[classified.platform] = classified.url;
     }
   });
+
+  const companyDomain = normalizeDomain(sourceUrl);
+  const contactEmail = extractEmailsFromHtml(html, companyDomain);
 
   $('script, style, noscript').remove();
   const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
@@ -277,6 +374,7 @@ export function parseHtmlSignals(
     detectedStack: [...new Set(detectedStack)],
     evidenceHooks: filterVerifiableHooks(evidenceHooks),
     socialLinks,
+    contactEmail,
     language,
   };
 }

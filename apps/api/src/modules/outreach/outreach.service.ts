@@ -70,12 +70,14 @@ export class OutreachService {
 
       const existing = await this.prisma.outreachCompany.findUnique({
         where: { domain: candidate.domain },
-        select: { socialLinks: true },
+        select: { socialLinks: true, contactEmail: true },
       });
       const mergedSocials = mergeSocialLinks(
         existing?.socialLinks as SocialLinksMap | undefined,
         candidate.socialLinks,
       );
+      const resolvedContactEmail =
+        candidate.contactEmail ?? existing?.contactEmail ?? null;
 
       const company = await this.prisma.outreachCompany.upsert({
         where: { domain: candidate.domain },
@@ -88,7 +90,7 @@ export class OutreachService {
           detectedStack: candidate.detectedStack as unknown as Prisma.InputJsonValue,
           evidenceHooks: profiled.evidenceHooks as unknown as Prisma.InputJsonValue,
           socialLinks: mergedSocials as unknown as Prisma.InputJsonValue,
-          contactEmail: candidate.contactEmail,
+          contactEmail: resolvedContactEmail,
           contactName: candidate.contactName,
           contactRole: candidate.contactRole,
           fitScore: profiled.fitScore,
@@ -107,7 +109,7 @@ export class OutreachService {
           detectedStack: candidate.detectedStack as unknown as Prisma.InputJsonValue,
           evidenceHooks: profiled.evidenceHooks as unknown as Prisma.InputJsonValue,
           socialLinks: mergedSocials as unknown as Prisma.InputJsonValue,
-          contactEmail: candidate.contactEmail,
+          contactEmail: resolvedContactEmail,
           contactName: candidate.contactName,
           contactRole: candidate.contactRole,
           fitScore: profiled.fitScore,
@@ -548,6 +550,36 @@ export class OutreachService {
       bySegment,
       byLanguage,
     };
+  }
+
+  async updateCompanyContact(
+    companyId: string,
+    input: {
+      contactEmail?: string | null;
+      contactName?: string | null;
+      contactRole?: string | null;
+    },
+  ) {
+    const company = await this.prisma.outreachCompany.findUnique({
+      where: { id: companyId },
+    });
+    if (!company) {
+      throw new NotFoundException(`Empresa de outreach ${companyId} no existe`);
+    }
+    return this.prisma.outreachCompany.update({
+      where: { id: companyId },
+      data: {
+        ...(input.contactEmail !== undefined
+          ? { contactEmail: input.contactEmail?.trim() || null }
+          : {}),
+        ...(input.contactName !== undefined
+          ? { contactName: input.contactName?.trim() || null }
+          : {}),
+        ...(input.contactRole !== undefined
+          ? { contactRole: input.contactRole?.trim() || null }
+          : {}),
+      },
+    });
   }
 
   async exportSocials(filters?: {

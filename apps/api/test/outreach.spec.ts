@@ -19,6 +19,10 @@ import {
 } from '../src/modules/outreach/outreach-vacancy-bridge.service';
 import { toSocialsCsv } from '../src/modules/outreach/outreach-socials';
 import {
+  extractEmailsFromText,
+  pickBestCompanyEmail,
+} from '../src/modules/outreach/outreach-emails';
+import {
   CANDIDATE_PROFILE,
   OUTREACH_DAILY_SEND_LIMIT,
   OUTREACH_MAX_WORDS,
@@ -513,5 +517,13 @@ describe('OutreachVacancyBridgeService', () => {
     expect(res.domain).toBe('smart.edu.co');
     expect(res.socialLinks.instagram).toBe('https://www.instagram.com/smart_idiomas');
     expect(res.socialLinks.linkedin).toBe('https://co.linkedin.com/company/academia-smart');
+  });
+
+  it('extrae y prioriza correos corporativos filtrando basura', () => {
+    const emails = extractEmailsFromText(
+      'Escríbenos a noreply@ofima.com, contacto@ofima.com o talento@ofima.com. Logo en hero@2x.png y sentry@sentry.io',
+    );
+    expect(emails).toEqual(['contacto@ofima.com', 'talento@ofima.com']);
+    expect(pickBestCompanyEmail(emails, 'ofima.com')).toBe('talento@ofima.com');
   });
 });

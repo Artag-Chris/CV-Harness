@@ -4,6 +4,7 @@ import {
   Controller,
   Get,
   Param,
+  Patch,
   Post,
   Query,
   Res,
@@ -97,6 +98,27 @@ export class OutreachController {
       minScore: Number.isFinite(parsedMinScore) ? parsedMinScore : undefined,
       segment: validSegment,
       countryRegion: countryRegion?.trim() || undefined,
+    });
+  }
+
+  @Patch('companies/:id/contact')
+  updateContact(
+    @Param('id') id: string,
+    @Body()
+    body: {
+      contactEmail?: string | null;
+      contactName?: string | null;
+      contactRole?: string | null;
+    },
+  ) {
+    const email = body?.contactEmail?.trim();
+    if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+      throw new BadRequestException('contactEmail inválido');
+    }
+    return this.outreach.updateCompanyContact(id, {
+      contactEmail: body?.contactEmail,
+      contactName: body?.contactName,
+      contactRole: body?.contactRole,
     });
   }
 

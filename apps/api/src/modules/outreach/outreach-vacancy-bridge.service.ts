@@ -8,6 +8,10 @@ import {
   SocialLinksMap,
   classifySocialUrl,
 } from './outreach-socials';
+import {
+  extractEmailsFromText,
+  pickBestCompanyEmail,
+} from './outreach-emails';
 import { OutreachService } from './outreach.service';
 import {
   DiscoveryTargetInput,
@@ -220,12 +224,14 @@ export class OutreachVacancyBridgeService {
       );
       let domain = extractDirectCompanyDomain(row.url);
       let socialLinks: SocialLinksMap = {};
+      let contactEmail: string | null = null;
 
       if (!domain) {
         skippedReasons.thirdPartyBoard += 1;
         const resolved = await this.resolveCompanySignals(companyName, isColombia);
         domain = resolved.domain;
         socialLinks = resolved.socialLinks;
+        contactEmail = resolved.contactEmail;
         if (!domain) {
           skippedReasons.unresolvedDomain += 1;
           continue;
@@ -282,6 +288,7 @@ export class OutreachVacancyBridgeService {
           },
         ],
         socialLinks,
+        ...(contactEmail ? { contactEmail } : {}),
         sourceQuery: 'vacancy_bridge',
         fetchWebsite: true,
       });
@@ -352,7 +359,11 @@ export class OutreachVacancyBridgeService {
   async resolveCompanySignals(
     companyName: string,
     isColombia: boolean,
-  ): Promise<{ domain: string | null; socialLinks: SocialLinksMap }> {
+  ): Promise<{
+    domain: string | null;
+    socialLinks: SocialLinksMap;
+    contactEmail: string | null;
+  }> {
     const query = isColombia
       ? `${companyName} Colombia sitio oficial`
       : `${companyName} official website`;
@@ -377,11 +388,12 @@ export class OutreachVacancyBridgeService {
         },
       }).finally(() => clearTimeout(timeout));
 
-      if (!res.ok) return { domain: null, socialLinks: {} };
+      if (!res.ok) return { domain: null, socialLinks: {}, contactEmail: null };
       const html = await res.text();
       return {
         domain: pickCompanyDomainFromSearchHtml(html, companyName),
         socialLinks: extractSocialLinksFromSearchHtml(html),
+        contactEmail: null,
       };
     } catch (err) {
       this.logger.warn(
@@ -392,7 +404,7 @@ export class OutreachVacancyBridgeService {
         },
         OutreachVacancyBridgeService.name,
       );
-      return { domain: null, socialLinks: {} };
+      return { domain: null, socialLinks: {}, contactEmail: null };
     }
   }
 
@@ -400,7 +412,11 @@ export class OutreachVacancyBridgeService {
     query: string,
     companyName: string,
     isColombia: boolean,
-  ): Promise<{ domain: string | null; socialLinks: SocialLinksMap }> {
+  ): Promise<{
+    domain: string | null;
+    socialLinks: SocialLinksMap;
+    contactEmail: string | null;
+  }> {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 8000);
@@ -424,11 +440,11 @@ export class OutreachVacancyBridgeService {
           { msg: 'Serper search respondió error HTTP', status: res.status, companyName },
           OutreachVacancyBridgeService.name,
         );
-        return { domain: null, socialLinks: {} };
+        return { domain: null, socialLinks: {}, contactEmail: null };
       }
 
       const data = (await res.json()) as {
-        organic?: Array<{ link?: string; title?: string }>;
+        organic?: Array<{ link?: string; title?: string; snippet?: string }>;
       };
       return pickSignalsFromSerperResults(data.organic ?? [], companyName);
     } catch (err) {
@@ -440,19 +456,25 @@ export class OutreachVacancyBridgeService {
         },
         OutreachVacancyBridgeService.name,
       );
-      return { domain: null, socialLinks: {} };
+      return { domain: null, socialLinks: {}, contactEmail: null };
     }
   }
 }
 
 export function pickSignalsFromSerperResults(
-  organic: Array<{ link?: string; title?: string }>,
+  organic: Array<{ link?: string; title?: string; snippet?: string }>,
   companyName: string,
-): { domain: string | null; socialLinks: SocialLinksMap } {
+): {
+  domain: string | null;
+  socialLinks: SocialLinksMap;
+  contactEmail: string | null;
+} {
   const candidates: string[] = [];
   const socialLinks: SocialLinksMap = {};
+  const snippets: string[] = [];
 
   for (const item of organic) {
+    if (item.snippet) snippets.push(item.snippet);
     const link = item.link?.trim();
     if (!link) continue;
 
@@ -473,9 +495,14 @@ export function pickSignalsFromSerperResults(
     }
   }
 
+  const domain = pickBestDomain(candidates, companyName);
+  const emails = extractEmailsFromText(snippets.join(' '));
+  const contactEmail = domain ? pickBestCompanyEmail(emails, domain) : null;
+
   return {
-    domain: pickBestDomain(candidates, companyName),
+    domain,
     socialLinks,
+    contactEmail,
   };
 }
 
