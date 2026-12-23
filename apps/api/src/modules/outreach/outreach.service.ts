@@ -161,10 +161,21 @@ export class OutreachService {
   async listCompanies(filters?: {
     status?: OutreachCompanyStatus;
     minScore?: number;
+    segment?: string;
+    countryRegion?: string;
   }) {
     return this.prisma.outreachCompany.findMany({
       where: {
         ...(filters?.status ? { status: filters.status } : {}),
+        ...(filters?.segment ? { segment: filters.segment } : {}),
+        ...(filters?.countryRegion
+          ? {
+              countryRegion: {
+                contains: filters.countryRegion,
+                mode: 'insensitive',
+              },
+            }
+          : {}),
         ...(typeof filters?.minScore === 'number'
           ? { fitScore: { gte: filters.minScore } }
           : {}),
@@ -173,9 +184,15 @@ export class OutreachService {
     });
   }
 
-  async listDrafts(status?: OutreachApprovalStatus) {
+  async listDrafts(
+    status?: OutreachApprovalStatus,
+    filters?: { segment?: string },
+  ) {
     return this.prisma.outreachDraft.findMany({
-      where: status ? { approvalStatus: status } : undefined,
+      where: {
+        ...(status ? { approvalStatus: status } : {}),
+        ...(filters?.segment ? { company: { segment: filters.segment } } : {}),
+      },
       include: {
         company: {
           select: {

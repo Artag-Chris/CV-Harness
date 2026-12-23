@@ -45,6 +45,7 @@ const SEGMENT_BONUS: Record<string, number> = {
   nearshore_studio: 12,
   b2b_saas: 10,
   industrial_ai: 12,
+  local_colombia: 12,
 };
 
 /**

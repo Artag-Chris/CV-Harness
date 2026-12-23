@@ -12,6 +12,7 @@ export const OUTREACH_SEGMENTS = [
   'ai_startup',
   'b2b_saas',
   'industrial_ai',
+  'local_colombia',
 ] as const;
 
 export const OUTREACH_LANGUAGES = ['en', 'es'] as const;

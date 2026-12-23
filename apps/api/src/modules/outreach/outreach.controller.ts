@@ -9,12 +9,14 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { OutreachService } from './outreach.service';
+import { DISCOVERY_SOURCE_PRESETS } from './outreach-sources';
 import {
   ApproveDraftSchema,
   DiscoverRequestSchema,
   MarkSentSchema,
   OUTREACH_APPROVAL_STATUSES,
   OUTREACH_COMPANY_STATUSES,
+  OUTREACH_SEGMENTS,
   OutreachApprovalStatus,
   OutreachCompanyStatus,
   RecordEventSchema,
@@ -44,25 +46,44 @@ export class OutreachController {
     );
   }
 
+  @Get('sources')
+  listSources(@Query('scope') scope?: string) {
+    if (scope === 'global' || scope === 'local_colombia') {
+      return DISCOVERY_SOURCE_PRESETS.filter((s) => s.scope === scope);
+    }
+    return DISCOVERY_SOURCE_PRESETS;
+  }
+
   @Get('companies')
   listCompanies(
     @Query('status') status?: string,
     @Query('minScore') minScore?: string,
+    @Query('segment') segment?: string,
+    @Query('countryRegion') countryRegion?: string,
   ) {
     const validStatus =
       status && OUTREACH_COMPANY_STATUSES.includes(status as OutreachCompanyStatus)
         ? (status as OutreachCompanyStatus)
+        : undefined;
+    const validSegment =
+      segment && (OUTREACH_SEGMENTS as readonly string[]).includes(segment)
+        ? segment
         : undefined;
     const parsedMinScore =
       minScore !== undefined && minScore !== '' ? Number(minScore) : undefined;
     return this.outreach.listCompanies({
       status: validStatus,
       minScore: Number.isFinite(parsedMinScore) ? parsedMinScore : undefined,
+      segment: validSegment,
+      countryRegion: countryRegion?.trim() || undefined,
     });
   }
 
   @Get('drafts')
-  listDrafts(@Query('status') status?: string) {
+  listDrafts(
+    @Query('status') status?: string,
+    @Query('segment') segment?: string,
+  ) {
     if (
       status &&
       !OUTREACH_APPROVAL_STATUSES.includes(status as OutreachApprovalStatus)
@@ -71,7 +92,14 @@ export class OutreachController {
         `status inválido. Permitidos: ${OUTREACH_APPROVAL_STATUSES.join(', ')}`,
       );
     }
-    return this.outreach.listDrafts(status as OutreachApprovalStatus | undefined);
+    const validSegment =
+      segment && (OUTREACH_SEGMENTS as readonly string[]).includes(segment)
+        ? segment
+        : undefined;
+    return this.outreach.listDrafts(
+      status as OutreachApprovalStatus | undefined,
+      { segment: validSegment },
+    );
   }
 
   @Post('drafts/:id/approve')
