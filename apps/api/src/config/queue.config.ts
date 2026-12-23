@@ -13,6 +13,7 @@ export const QUEUES = {
   RESUME: 'resume',
   INTERVIEW: 'interview',
   DEDUP: 'dedup',
+  OUTREACH_SYNC: 'outreach-sync',
   NOTIFICATION: 'notification',
   RESUME_INDEX: 'resume-index',
 } as const;

@@ -40,6 +40,14 @@ const envSchema = z.object({
     .default('true')
     .transform((v) => v === 'true'),
   DEDUP_INTERVAL_MINUTES: z.coerce.number().default(360),
+  // Auto-alimentación por lotes de Outreach desde las vacantes ya scrapeadas.
+  OUTREACH_VACANCY_SYNC_ENABLED: z
+    .enum(['true', 'false'])
+    .default('true')
+    .transform((v) => v === 'true'),
+  OUTREACH_VACANCY_SYNC_INTERVAL_MINUTES: z.coerce.number().int().min(15).default(360),
+  OUTREACH_VACANCY_SYNC_BATCH: z.coerce.number().int().min(1).max(25).default(5),
+  OUTREACH_VACANCY_SYNC_MIN_SCORE: z.coerce.number().int().min(0).max(100).default(65),
   FIXTURE_BASE_URL: z.string().default('http://localhost:8090'),
   LLM_PROVIDER: z.enum(['auto', 'groq', 'deepseek', 'mock']).default('auto'),
   EMBEDDING_PROVIDER: z.enum(['auto', 'openai', 'mock']).default('auto'),

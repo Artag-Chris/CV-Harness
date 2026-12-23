@@ -9,6 +9,12 @@ import {
 import { OutreachProfilerService } from '../src/modules/outreach/outreach-profiler.service';
 import { OutreachService } from '../src/modules/outreach/outreach.service';
 import {
+  OutreachVacancyBridgeService,
+  extractDirectCompanyDomain,
+  isLocalColombiaVacancy,
+  isThirdPartyJobBoard,
+} from '../src/modules/outreach/outreach-vacancy-bridge.service';
+import {
   CANDIDATE_PROFILE,
   OUTREACH_DAILY_SEND_LIMIT,
   OUTREACH_MAX_WORDS,
@@ -334,5 +340,108 @@ describe('OutreachService human-in-the-loop gate', () => {
 
     await service.recordEvent('d2', 'replied_positive', 'Wants intro call next week');
     expect(store.companyUpdates[0]?.status).toBe('replied');
+  });
+});
+
+describe('OutreachVacancyBridgeService', () => {
+  it('excluye portales terceros y detecta vacantes de Local Colombia', () => {
+    expect(isThirdPartyJobBoard('co.linkedin.com')).toBe(true);
+    expect(isThirdPartyJobBoard('jobs.lever.co')).toBe(true);
+    expect(isThirdPartyJobBoard('acme-ai.com')).toBe(false);
+
+    expect(extractDirectCompanyDomain('https://www.linkedin.com/jobs/view/123')).toBeNull();
+    expect(extractDirectCompanyDomain('https://careers.rmsoft.com.co/dev')).toBe(
+      'careers.rmsoft.com.co',
+    );
+
+    expect(isLocalColombiaVacancy('Pereira, Colombia')).toBe(true);
+    expect(isLocalColombiaVacancy('Remote, US')).toBe(false);
+  });
+
+  it('sincroniza por lotes saltando portales terceros, confidenciales y duplicados', async () => {
+    let capturedTargets: Array<Record<string, unknown>> = [];
+    const prisma = {
+      vacancy: {
+        findMany: () =>
+          Promise.resolve([
+            {
+              id: 'v1',
+              title: 'Senior Backend',
+              company: 'Confidencial',
+              url: 'https://empresa-x.com/job',
+              location: 'Bogotá',
+              descriptionRaw: 'NestJS',
+              enrichment: null,
+              matchScore: 90,
+            },
+            {
+              id: 'v2',
+              title: 'AI Engineer',
+              company: 'Board Co',
+              url: 'https://www.getonbrd.com/jobs/123',
+              location: 'Remote',
+              descriptionRaw: 'TypeScript',
+              enrichment: null,
+              matchScore: 88,
+            },
+            {
+              id: 'v3',
+              title: 'Full Stack NestJS',
+              company: 'Existing Co',
+              url: 'https://existing.com/jobs/1',
+              location: 'Remote',
+              descriptionRaw: 'NestJS',
+              enrichment: null,
+              matchScore: 85,
+            },
+            {
+              id: 'v4',
+              title: 'Ingeniero de IA NestJS',
+              company: 'Acme CO',
+              url: 'https://acme.com.co/careers/ai',
+              location: 'Medellín, Colombia',
+              descriptionRaw: 'Buscamos NestJS, PostgreSQL y Redis',
+              enrichment: { summary: 'Agentes de IA en producción con NestJS', skills: ['nestjs'] },
+              matchScore: 82,
+            },
+          ]),
+      },
+      outreachCompany: {
+        findMany: () => Promise.resolve([{ domain: 'existing.com' }]),
+      },
+    };
+    const outreach = {
+      discoverAndPrepare: (targets: Array<Record<string, unknown>>) => {
+        capturedTargets = targets;
+        return Promise.resolve({
+          processed: targets.map((t, i) => ({
+            companyId: `c-${i}`,
+            domain: String(t.domain),
+            fitScore: 82,
+            status: 'qualified',
+            draftId: `d-${i}`,
+            approvalStatus: 'pending_review',
+          })),
+          skipped: [],
+        });
+      },
+    };
+
+    const bridge = new OutreachVacancyBridgeService(
+      prisma as never,
+      outreach as never,
+      noopLogger as never,
+    );
+    const res = await bridge.syncBatch({ limit: 5, minMatchScore: 65 });
+
+    expect(res.selected).toBe(1);
+    expect(res.skippedReasons).toEqual({
+      thirdPartyBoard: 1,
+      confidentialCompany: 1,
+      duplicateDomain: 1,
+    });
+    expect(capturedTargets[0]?.domain).toBe('acme.com.co');
+    expect(capturedTargets[0]?.segment).toBe('local_colombia');
+    expect(capturedTargets[0]?.language).toBe('es');
   });
 });

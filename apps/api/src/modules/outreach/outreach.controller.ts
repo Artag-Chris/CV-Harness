@@ -9,6 +9,7 @@ import {
 } from '@nestjs/common';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { OutreachService } from './outreach.service';
+import { OutreachVacancyBridgeService } from './outreach-vacancy-bridge.service';
 import { DISCOVERY_SOURCE_PRESETS } from './outreach-sources';
 import {
   ApproveDraftSchema,
@@ -32,7 +33,25 @@ import {
 @ApiBearerAuth()
 @Controller('outreach')
 export class OutreachController {
-  constructor(private readonly outreach: OutreachService) {}
+  constructor(
+    private readonly outreach: OutreachService,
+    private readonly vacancyBridge: OutreachVacancyBridgeService,
+  ) {}
+
+  @Post('sync-from-vacancies')
+  syncFromVacancies(@Body() body?: { limit?: number; minMatchScore?: number }) {
+    return this.vacancyBridge.syncBatch({
+      limit:
+        typeof body?.limit === 'number' && Number.isFinite(body.limit)
+          ? body.limit
+          : undefined,
+      minMatchScore:
+        typeof body?.minMatchScore === 'number' &&
+        Number.isFinite(body.minMatchScore)
+          ? body.minMatchScore
+          : undefined,
+    });
+  }
 
   @Post('discover')
   discover(@Body() body: unknown) {
