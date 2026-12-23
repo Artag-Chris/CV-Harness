@@ -76,8 +76,20 @@ export class OutreachService {
         existing?.socialLinks as SocialLinksMap | undefined,
         candidate.socialLinks,
       );
-      const resolvedContactEmail =
+      let resolvedContactEmail =
         candidate.contactEmail ?? existing?.contactEmail ?? null;
+
+      if (!resolvedContactEmail && profiled.fitScore >= OUTREACH_MIN_FIT_SCORE) {
+        const emailResult = await this.discovery.findCompanyEmail(
+          candidate.companyName,
+          candidate.domain,
+          candidate.websiteUrl,
+          candidate.language === 'es' || candidate.segment === 'local_colombia',
+        );
+        if (emailResult.email) {
+          resolvedContactEmail = emailResult.email;
+        }
+      }
 
       const company = await this.prisma.outreachCompany.upsert({
         where: { domain: candidate.domain },
@@ -549,6 +561,36 @@ export class OutreachService {
       remainingToday: Math.max(0, OUTREACH_DAILY_SEND_LIMIT - sentToday),
       bySegment,
       byLanguage,
+    };
+  }
+
+  async findAndSaveCompanyEmail(companyId: string) {
+    const company = await this.prisma.outreachCompany.findUnique({
+      where: { id: companyId },
+    });
+    if (!company) {
+      throw new NotFoundException(`Empresa de outreach ${companyId} no existe`);
+    }
+
+    const found = await this.discovery.findCompanyEmail(
+      company.companyName,
+      company.domain,
+      company.websiteUrl,
+      company.language === 'es' || company.segment === 'local_colombia',
+    );
+
+    if (found.email) {
+      await this.prisma.outreachCompany.update({
+        where: { id: companyId },
+        data: { contactEmail: found.email },
+      });
+    }
+
+    return {
+      companyId,
+      domain: company.domain,
+      contactEmail: found.email ?? company.contactEmail,
+      source: found.source,
     };
   }
 

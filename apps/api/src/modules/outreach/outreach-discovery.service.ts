@@ -3,6 +3,7 @@ import * as cheerio from 'cheerio';
 import { JsonLogger } from '../../common/json-logger.service';
 import { PrismaService } from '../../common/prisma.service';
 import { TECH_DICTIONARY } from '../../common/tech-dictionary';
+import { env } from '../../config/env';
 import {
   SocialLinksMap,
   classifySocialUrl,
@@ -211,7 +212,12 @@ export class OutreachDiscoveryService {
 
       if (!signals.contactEmail) {
         const domain = normalizeDomain(url);
-        const subpageEmail = await this.probeContactSubpages(url, domain);
+        const discoveredLinks = extractCandidateContactUrls(html, url);
+        const subpageEmail = await this.probeContactSubpages(
+          url,
+          domain,
+          discoveredLinks,
+        );
         if (subpageEmail) {
           signals.contactEmail = subpageEmail;
         }
@@ -237,13 +243,121 @@ export class OutreachDiscoveryService {
     }
   }
 
+  /**
+   * Busca y corrobora el correo corporativo de una empresa combinando:
+   * 1) Home + enlaces internos de contacto / política de datos (Ley 1581 / habeas data)
+   * 2) Fallback con Serper.dev (snippets + top páginas del propio dominio)
+   */
+  async findCompanyEmail(
+    companyName: string,
+    domain: string,
+    websiteUrl: string,
+    isColombia = true,
+  ): Promise<{ email: string | null; source: 'website' | 'serper' | null }> {
+    const signals = await this.fetchWebsiteSignals(websiteUrl);
+    if (signals.contactEmail) {
+      return { email: signals.contactEmail, source: 'website' };
+    }
+
+    if (env.SERPER_API_KEY.length === 0) {
+      return { email: null, source: null };
+    }
+
+    const query = isColombia
+      ? `"${companyName}" ("@${domain}" OR correo OR contacto OR "política de datos")`
+      : `"${companyName}" ("@${domain}" OR email OR contact OR careers)`;
+
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 8000);
+      const res = await fetch('https://google.serper.dev/search', {
+        method: 'POST',
+        signal: controller.signal,
+        headers: {
+          'X-API-KEY': env.SERPER_API_KEY,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          q: query,
+          gl: isColombia ? 'co' : 'us',
+          hl: isColombia ? 'es' : 'en',
+          num: 8,
+        }),
+      }).finally(() => clearTimeout(timeout));
+
+      if (!res.ok) return { email: null, source: null };
+      const data = (await res.json()) as {
+        organic?: Array<{ link?: string; snippet?: string }>;
+      };
+      const organic = data.organic ?? [];
+      const snippetEmails = extractEmailsFromText(
+        organic.map((o) => o.snippet ?? '').join(' '),
+      );
+      const bestFromSnippet = pickBestCompanyEmail(snippetEmails, domain);
+      if (bestFromSnippet) {
+        return { email: bestFromSnippet, source: 'serper' };
+      }
+
+      // Si el snippet no mostró el email completo, revisa hasta 2 URLs del propio dominio devueltas por Serper.
+      const domainUrls = organic
+        .map((o) => o.link)
+        .filter((link): link is string => {
+          if (!link) return false;
+          try {
+            return normalizeDomain(new URL(link).hostname) === normalizeDomain(domain);
+          } catch {
+            return false;
+          }
+        })
+        .slice(0, 2);
+
+      for (const targetUrl of domainUrls) {
+        try {
+          const c = new AbortController();
+          const t = setTimeout(() => c.abort(), 4000);
+          const pageRes = await fetch(targetUrl, {
+            signal: c.signal,
+            headers: {
+              'user-agent': 'CVHarness-OutreachRadar/1.0 (+https://www.artagdev.com.co)',
+              accept: 'text/html',
+            },
+          }).finally(() => clearTimeout(t));
+          if (!pageRes.ok) continue;
+          const pageHtml = await pageRes.text();
+          const found = extractEmailsFromHtml(pageHtml, domain);
+          if (found) return { email: found, source: 'serper' };
+        } catch {
+          /* ignore */
+        }
+      }
+    } catch (err) {
+      this.logger.warn(
+        {
+          msg: 'falló búsqueda Serper de email',
+          companyName,
+          domain,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        OutreachDiscoveryService.name,
+      );
+    }
+
+    return { email: null, source: null };
+  }
+
   private async probeContactSubpages(
     baseUrl: string,
     companyDomain: string,
+    discoveredUrls: string[] = [],
   ): Promise<string | null> {
-    const paths = [
+    const defaultPaths = [
       '/contacto',
       '/contact',
+      '/politica-de-privacidad',
+      '/politica-de-datos',
+      '/tratamiento-de-datos',
+      '/habeas-data',
+      '/aviso-legal',
       '/trabaja-con-nosotros',
       '/careers',
       '/nosotros',
@@ -256,11 +370,18 @@ export class OutreachDiscoveryService {
       return null;
     }
 
-    for (const path of paths) {
+    const targets = [
+      ...new Set([
+        ...discoveredUrls,
+        ...defaultPaths.map((p) => `${origin}${p}`),
+      ]),
+    ].slice(0, 10);
+
+    for (const targetUrl of targets) {
       try {
         const controller = new AbortController();
         const timeout = setTimeout(() => controller.abort(), 3000);
-        const res = await fetch(`${origin}${path}`, {
+        const res = await fetch(targetUrl, {
           signal: controller.signal,
           headers: {
             'user-agent': 'CVHarness-OutreachRadar/1.0 (+https://www.artagdev.com.co)',
@@ -277,6 +398,47 @@ export class OutreachDiscoveryService {
     }
     return null;
   }
+}
+
+const CONTACT_LINK_HINT_RE =
+  /(contact|contacto|privacidad|privacy|datos|habeas|legal|nosotros|about|career|trabaja|talento|empleo)/i;
+
+export function extractCandidateContactUrls(
+  html: string,
+  baseUrl: string,
+): string[] {
+  const $ = cheerio.load(html);
+  let origin: string;
+  let baseDomain: string;
+  try {
+    const parsed = new URL(baseUrl);
+    origin = parsed.origin;
+    baseDomain = normalizeDomain(parsed.hostname);
+  } catch {
+    return [];
+  }
+
+  const found: string[] = [];
+  $('a[href]').each((_, el) => {
+    const href = ($(el).attr('href') ?? '').trim();
+    const text = $(el).text().trim();
+    if (!href || href.startsWith('#') || href.startsWith('mailto:') || href.startsWith('tel:')) {
+      return;
+    }
+    if (!CONTACT_LINK_HINT_RE.test(href) && !CONTACT_LINK_HINT_RE.test(text)) {
+      return;
+    }
+    try {
+      const resolved = new URL(href, origin);
+      if (resolved.protocol !== 'http:' && resolved.protocol !== 'https:') return;
+      if (normalizeDomain(resolved.hostname) !== baseDomain) return;
+      const clean = `${resolved.origin}${resolved.pathname}`;
+      if (!found.includes(clean)) found.push(clean);
+    } catch {
+      /* ignore invalid href */
+    }
+  });
+  return found.slice(0, 6);
 }
 
 export function extractEmailsFromHtml(

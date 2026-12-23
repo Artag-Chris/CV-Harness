@@ -101,6 +101,11 @@ export class OutreachController {
     });
   }
 
+  @Post('companies/:id/find-email')
+  findCompanyEmail(@Param('id') id: string) {
+    return this.outreach.findAndSaveCompanyEmail(id);
+  }
+
   @Patch('companies/:id/contact')
   updateContact(
     @Param('id') id: string,
