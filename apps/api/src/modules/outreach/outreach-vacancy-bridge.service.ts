@@ -1,8 +1,13 @@
 import { Injectable } from '@nestjs/common';
+import * as cheerio from 'cheerio';
 import { JsonLogger } from '../../common/json-logger.service';
 import { PrismaService } from '../../common/prisma.service';
 import { TECH_DICTIONARY } from '../../common/tech-dictionary';
 import { env } from '../../config/env';
+import {
+  SocialLinksMap,
+  classifySocialUrl,
+} from './outreach-socials';
 import { OutreachService } from './outreach.service';
 import {
   DiscoveryTargetInput,
@@ -75,11 +80,32 @@ export interface VacancySyncOptions {
   minMatchScore?: number;
 }
 
+const EXCLUDED_NOISE_DOMAINS = [
+  'facebook.com',
+  'instagram.com',
+  'youtube.com',
+  'tiktok.com',
+  'twitter.com',
+  'x.com',
+  'wikipedia.org',
+  'crunchbase.com',
+  'duckduckgo.com',
+  'google.com',
+  'bing.com',
+  'yahoo.com',
+  'pinterest.com',
+  'reddit.com',
+  'medium.com',
+  'play.google.com',
+  'apps.apple.com',
+] as const;
+
 export interface VacancySyncResult {
   scanned: number;
   selected: number;
   skippedReasons: {
     thirdPartyBoard: number;
+    unresolvedDomain: number;
     confidentialCompany: number;
     duplicateDomain: number;
   };
@@ -147,6 +173,7 @@ export class OutreachVacancyBridgeService {
 
     const skippedReasons = {
       thirdPartyBoard: 0,
+      unresolvedDomain: 0,
       confidentialCompany: 0,
       duplicateDomain: 0,
     };
@@ -161,6 +188,7 @@ export class OutreachVacancyBridgeService {
 
     const targets: DiscoveryTargetInput[] = [];
     const seenDomains = new Set<string>();
+    const seenCompanies = new Set<string>();
 
     for (const row of rows) {
       if (targets.length >= limit) break;
@@ -171,10 +199,26 @@ export class OutreachVacancyBridgeService {
         continue;
       }
 
-      const domain = extractDirectCompanyDomain(row.url);
+      const companyKey = companyName.toLowerCase();
+      if (seenCompanies.has(companyKey)) {
+        skippedReasons.duplicateDomain += 1;
+        continue;
+      }
+      seenCompanies.add(companyKey);
+
+      const isColombia = isLocalColombiaVacancy(row.location, row.descriptionRaw);
+      let domain = extractDirectCompanyDomain(row.url);
+      let socialLinks: SocialLinksMap = {};
+
       if (!domain) {
         skippedReasons.thirdPartyBoard += 1;
-        continue;
+        const resolved = await this.resolveCompanySignals(companyName, isColombia);
+        domain = resolved.domain;
+        socialLinks = resolved.socialLinks;
+        if (!domain) {
+          skippedReasons.unresolvedDomain += 1;
+          continue;
+        }
       }
 
       if (existingDomains.has(domain) || seenDomains.has(domain)) {
@@ -195,7 +239,6 @@ export class OutreachVacancyBridgeService {
         `${row.title} ${row.descriptionRaw}`,
       );
 
-      const isColombia = isLocalColombiaVacancy(row.location, row.descriptionRaw);
       const language: OutreachLanguage = isColombia
         ? 'es'
         : SPANISH_HINT_RE.test(`${row.title} ${row.descriptionRaw}`)
@@ -227,6 +270,7 @@ export class OutreachVacancyBridgeService {
             sourceType: 'vacancy_bridge',
           },
         ],
+        socialLinks,
         sourceQuery: 'vacancy_bridge',
         fetchWebsite: true,
       });
@@ -275,6 +319,139 @@ export class OutreachVacancyBridgeService {
       skipped: result.skipped,
     };
   }
+
+  /**
+   * Cuando la vacante viene de un portal tercero (Computrabajo, LinkedIn, etc.),
+   * intenta encontrar el dominio oficial de la empresa usando búsqueda web HTML
+   * sin APIs pagas (DuckDuckGo HTML).
+   */
+  async resolveCompanyDomain(
+    companyName: string,
+    isColombia: boolean,
+  ): Promise<string | null> {
+    const signals = await this.resolveCompanySignals(companyName, isColombia);
+    return signals.domain;
+  }
+
+  /**
+   * Cuando la vacante viene de un portal tercero (Computrabajo, LinkedIn, etc.),
+   * busca el dominio oficial y las redes sociales públicas de la empresa.
+   */
+  async resolveCompanySignals(
+    companyName: string,
+    isColombia: boolean,
+  ): Promise<{ domain: string | null; socialLinks: SocialLinksMap }> {
+    const query = isColombia
+      ? `${companyName} Colombia sitio oficial`
+      : `${companyName} official website`;
+    try {
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 5000);
+      const url = `https://html.duckduckgo.com/html/?q=${encodeURIComponent(query)}`;
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'user-agent':
+            'Mozilla/5.0 (compatible; CVHarness-OutreachRadar/1.0; +https://www.artagdev.com.co)',
+          accept: 'text/html',
+        },
+      }).finally(() => clearTimeout(timeout));
+
+      if (!res.ok) return { domain: null, socialLinks: {} };
+      const html = await res.text();
+      return {
+        domain: pickCompanyDomainFromSearchHtml(html, companyName),
+        socialLinks: extractSocialLinksFromSearchHtml(html),
+      };
+    } catch (err) {
+      this.logger.warn(
+        {
+          msg: 'no se pudo resolver dominio de empresa desde portal tercero',
+          companyName,
+          err: err instanceof Error ? err.message : String(err),
+        },
+        OutreachVacancyBridgeService.name,
+      );
+      return { domain: null, socialLinks: {} };
+    }
+  }
+}
+
+export function extractSocialLinksFromSearchHtml(html: string): SocialLinksMap {
+  const $ = cheerio.load(html);
+  const socialLinks: SocialLinksMap = {};
+  $('a.result__a').each((_, el) => {
+    const rawHref = $(el).attr('href') ?? '';
+    const resolved = unwrapDuckDuckGoUrl(rawHref);
+    if (!resolved) return;
+    const classified = classifySocialUrl(resolved);
+    if (classified && !socialLinks[classified.platform]) {
+      socialLinks[classified.platform] = classified.url;
+    }
+  });
+  return socialLinks;
+}
+
+export function pickCompanyDomainFromSearchHtml(
+  html: string,
+  companyName: string,
+): string | null {
+  const $ = cheerio.load(html);
+  const candidates: string[] = [];
+
+  $('a.result__a').each((_, el) => {
+    const rawHref = $(el).attr('href') ?? '';
+    const resolved = unwrapDuckDuckGoUrl(rawHref);
+    if (!resolved) return;
+    try {
+      const parsed = new URL(resolved);
+      if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return;
+      const domain = normalizeDomain(parsed.hostname);
+      if (!domain || !domain.includes('.')) return;
+      if (isThirdPartyJobBoard(domain) || isNoiseDomain(domain)) return;
+      if (!candidates.includes(domain)) candidates.push(domain);
+    } catch {
+      /* ignore invalid url */
+    }
+  });
+
+  if (candidates.length === 0) return null;
+
+  const keywords = companyName
+    .toLowerCase()
+    .split(/[^a-z0-9]+/)
+    .filter(
+      (w) =>
+        w.length >= 4 &&
+        !['academia', 'grupo', 'empresa', 'company', 'soluciones', 'servicios', 'tecnologia', 'technology', 'software', 'digital', 'latam', 'colombia', 'sas', 'ltda', 'corp', 'inc'].includes(w),
+    );
+
+  if (keywords.length > 0) {
+    const matched = candidates.find((d) => keywords.some((kw) => d.includes(kw)));
+    if (matched) return matched;
+  }
+
+  return candidates[0];
+}
+
+function unwrapDuckDuckGoUrl(href: string): string | null {
+  if (!href) return null;
+  if (href.startsWith('http://') || href.startsWith('https://')) return href;
+  try {
+    const full = href.startsWith('//') ? `https:${href}` : `https://duckduckgo.com${href}`;
+    const parsed = new URL(full);
+    const uddg = parsed.searchParams.get('uddg');
+    return uddg ? decodeURIComponent(uddg) : null;
+  } catch {
+    return null;
+  }
+}
+
+function isNoiseDomain(domain: string): boolean {
+  const normalized = domain.toLowerCase().replace(/^www\./, '');
+  return EXCLUDED_NOISE_DOMAINS.some(
+    (noise) => normalized === noise || normalized.endsWith(`.${noise}`),
+  );
 }
 
 export function isThirdPartyJobBoard(domain: string): boolean {

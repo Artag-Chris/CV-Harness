@@ -11,6 +11,11 @@ import { OutreachComposerService } from './outreach-composer.service';
 import { OutreachDiscoveryService } from './outreach-discovery.service';
 import { OutreachProfilerService } from './outreach-profiler.service';
 import {
+  SocialLinksMap,
+  mergeSocialLinks,
+  toSocialsCsv,
+} from './outreach-socials';
+import {
   DiscoveryTargetInput,
   EvidenceHook,
   HonestGap,
@@ -63,6 +68,15 @@ export class OutreachService {
     for (const candidate of candidates) {
       const profiled = await this.profiler.profileCompany(candidate);
 
+      const existing = await this.prisma.outreachCompany.findUnique({
+        where: { domain: candidate.domain },
+        select: { socialLinks: true },
+      });
+      const mergedSocials = mergeSocialLinks(
+        existing?.socialLinks as SocialLinksMap | undefined,
+        candidate.socialLinks,
+      );
+
       const company = await this.prisma.outreachCompany.upsert({
         where: { domain: candidate.domain },
         update: {
@@ -73,6 +87,7 @@ export class OutreachService {
           segment: candidate.segment,
           detectedStack: candidate.detectedStack as unknown as Prisma.InputJsonValue,
           evidenceHooks: profiled.evidenceHooks as unknown as Prisma.InputJsonValue,
+          socialLinks: mergedSocials as unknown as Prisma.InputJsonValue,
           contactEmail: candidate.contactEmail,
           contactName: candidate.contactName,
           contactRole: candidate.contactRole,
@@ -91,6 +106,7 @@ export class OutreachService {
           segment: candidate.segment,
           detectedStack: candidate.detectedStack as unknown as Prisma.InputJsonValue,
           evidenceHooks: profiled.evidenceHooks as unknown as Prisma.InputJsonValue,
+          socialLinks: mergedSocials as unknown as Prisma.InputJsonValue,
           contactEmail: candidate.contactEmail,
           contactName: candidate.contactName,
           contactRole: candidate.contactRole,
@@ -531,6 +547,44 @@ export class OutreachService {
       remainingToday: Math.max(0, OUTREACH_DAILY_SEND_LIMIT - sentToday),
       bySegment,
       byLanguage,
+    };
+  }
+
+  async exportSocials(filters?: {
+    segment?: string;
+    onlyWithSocials?: boolean;
+  }) {
+    const companies = await this.prisma.outreachCompany.findMany({
+      where: filters?.segment ? { segment: filters.segment } : undefined,
+      select: {
+        id: true,
+        domain: true,
+        companyName: true,
+        websiteUrl: true,
+        countryRegion: true,
+        language: true,
+        segment: true,
+        fitScore: true,
+        status: true,
+        socialLinks: true,
+      },
+      orderBy: [{ fitScore: 'desc' }, { createdAt: 'desc' }],
+    });
+
+    const mapped = companies
+      .map((c) => ({
+        ...c,
+        socialLinks: mergeSocialLinks(c.socialLinks as SocialLinksMap | undefined),
+      }))
+      .filter((c) =>
+        filters?.onlyWithSocials === false
+          ? true
+          : Object.keys(c.socialLinks).length > 0,
+      );
+
+    return {
+      rows: mapped,
+      csv: toSocialsCsv(mapped),
     };
   }
 

@@ -488,6 +488,7 @@ model OutreachCompany {
   segment          String
   detectedStack    Json     @default("[]") @map("detected_stack")
   evidenceHooks    Json     @default("[]") @map("evidence_hooks")
+  socialLinks      Json     @default("{}") @map("social_links")
   contactEmail     String?  @map("contact_email")
   contactName      String?  @map("contact_name")
   contactRole      String?  @map("contact_role")

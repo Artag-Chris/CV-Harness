@@ -11,9 +11,12 @@ import { OutreachService } from '../src/modules/outreach/outreach.service';
 import {
   OutreachVacancyBridgeService,
   extractDirectCompanyDomain,
+  extractSocialLinksFromSearchHtml,
   isLocalColombiaVacancy,
   isThirdPartyJobBoard,
+  pickCompanyDomainFromSearchHtml,
 } from '../src/modules/outreach/outreach-vacancy-bridge.service';
+import { toSocialsCsv } from '../src/modules/outreach/outreach-socials';
 import {
   CANDIDATE_PROFILE,
   OUTREACH_DAILY_SEND_LIMIT,
@@ -111,6 +114,7 @@ describe('OutreachProfilerService', () => {
       evidenceHooks: [
         { fact: 'Builds B2B AI agents for logistics teams', url: 'https://acme-ai.io/platform' },
       ],
+      socialLinks: {},
       contactEmail: 'cto@acme-ai.io',
       contactName: 'Alex',
       contactRole: 'CTO',
@@ -151,6 +155,7 @@ describe('OutreachProfilerService', () => {
       segment: 'b2b_saas',
       detectedStack: ['nestjs', 'elixir'],
       evidenceHooks: [{ fact: 'Uses Elixir and NestJS', url: 'https://acme.io/about' }],
+      socialLinks: {},
       contactEmail: null,
       contactName: null,
       contactRole: null,
@@ -177,6 +182,7 @@ describe('OutreachProfilerService', () => {
       segment: 'local_colombia',
       detectedStack: ['typescript', 'postgresql'],
       evidenceHooks: [{ fact: 'Desarrollo de software', url: 'https://www.rmsoft.com.co/' }],
+      socialLinks: {},
       contactEmail: null,
       contactName: null,
       contactRole: null,
@@ -432,16 +438,57 @@ describe('OutreachVacancyBridgeService', () => {
       outreach as never,
       noopLogger as never,
     );
+    bridge.resolveCompanyDomain = () => Promise.resolve(null);
     const res = await bridge.syncBatch({ limit: 5, minMatchScore: 65 });
 
     expect(res.selected).toBe(1);
     expect(res.skippedReasons).toEqual({
       thirdPartyBoard: 1,
+      unresolvedDomain: 1,
       confidentialCompany: 1,
       duplicateDomain: 1,
     });
     expect(capturedTargets[0]?.domain).toBe('acme.com.co');
     expect(capturedTargets[0]?.segment).toBe('local_colombia');
     expect(capturedTargets[0]?.language).toBe('es');
+  });
+
+  it('extrae el dominio real de la empresa desde resultados HTML de DuckDuckGo ignorando portales', () => {
+    const html = `
+      <div>
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://co.computrabajo.com/empresa-smart')}">Computrabajo</a>
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://www.instagram.com/smart_idiomas/')}">Instagram</a>
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://smart.edu.co/nosotros')}">Smart</a>
+      </div>`;
+    expect(pickCompanyDomainFromSearchHtml(html, 'Academia de Idioma Smart')).toBe('smart.edu.co');
+  });
+
+  it('captura redes sociales desde resultados DuckDuckGo y exporta CSV para social-harness', () => {
+    const html = `
+      <div>
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://www.instagram.com/smart_idiomas/')}">Instagram</a>
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://co.linkedin.com/company/smart-idiomas')}">LinkedIn</a>
+        <a class="result__a" href="//duckduckgo.com/l/?uddg=${encodeURIComponent('https://www.linkedin.com/jobs/view/123')}">LinkedIn Jobs</a>
+      </div>`;
+    const socials = extractSocialLinksFromSearchHtml(html);
+    expect(socials.instagram).toBe('https://www.instagram.com/smart_idiomas');
+    expect(socials.linkedin).toBe('https://co.linkedin.com/company/smart-idiomas');
+
+    const csv = toSocialsCsv([
+      {
+        companyName: 'Academia Smart',
+        domain: 'smart.edu.co',
+        segment: 'local_colombia',
+        countryRegion: 'Bogotá, Colombia',
+        language: 'es',
+        fitScore: 77,
+        status: 'qualified',
+        websiteUrl: 'https://smart.edu.co',
+        socialLinks: socials,
+      },
+    ]);
+    expect(csv).toContain('company_name,domain,segment');
+    expect(csv).toContain('https://www.instagram.com/smart_idiomas');
+    expect(csv).toContain('https://co.linkedin.com/company/smart-idiomas');
   });
 });

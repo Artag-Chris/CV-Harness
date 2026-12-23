@@ -6,7 +6,9 @@ import {
   Param,
   Post,
   Query,
+  Res,
 } from '@nestjs/common';
+import type { Response } from 'express';
 import { ApiBearerAuth, ApiTags } from '@nestjs/swagger';
 import { OutreachService } from './outreach.service';
 import { OutreachVacancyBridgeService } from './outreach-vacancy-bridge.service';
@@ -169,5 +171,44 @@ export class OutreachController {
   @Get('stats')
   stats() {
     return this.outreach.getStats();
+  }
+
+  @Get('export/socials')
+  async exportSocials(
+    @Query('format') format: string | undefined,
+    @Query('segment') segment: string | undefined,
+    @Query('all') all: string | undefined,
+    @Res() res: Response,
+  ) {
+    const validSegment =
+      segment && (OUTREACH_SEGMENTS as readonly string[]).includes(segment)
+        ? segment
+        : undefined;
+    const onlyWithSocials = all !== 'true';
+    const data = await this.outreach.exportSocials({
+      segment: validSegment,
+      onlyWithSocials,
+    });
+
+    if (format === 'csv') {
+      res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+      res.setHeader(
+        'Content-Disposition',
+        'attachment; filename="outreach-socials.csv"',
+      );
+      res.send(data.csv);
+      return;
+    }
+
+    res.setHeader('Content-Type', 'application/json; charset=utf-8');
+    res.setHeader(
+      'Content-Disposition',
+      'attachment; filename="outreach-socials.json"',
+    );
+    res.json({
+      exportedAt: new Date().toISOString(),
+      count: data.rows.length,
+      companies: data.rows,
+    });
   }
 }

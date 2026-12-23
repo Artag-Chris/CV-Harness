@@ -4,6 +4,11 @@ import { JsonLogger } from '../../common/json-logger.service';
 import { PrismaService } from '../../common/prisma.service';
 import { TECH_DICTIONARY } from '../../common/tech-dictionary';
 import {
+  SocialLinksMap,
+  classifySocialUrl,
+  mergeSocialLinks,
+} from './outreach-socials';
+import {
   DiscoveryTargetInput,
   EvidenceHook,
   OUTREACH_DEDUP_DAYS,
@@ -21,6 +26,7 @@ export interface DiscoveredCompanyCandidate {
   segment: OutreachSegment;
   detectedStack: string[];
   evidenceHooks: EvidenceHook[];
+  socialLinks: SocialLinksMap;
   contactEmail: string | null;
   contactName: string | null;
   contactRole: string | null;
@@ -128,6 +134,11 @@ export class OutreachDiscoveryService {
         ...(fetched?.evidenceHooks ?? []),
       ]);
 
+      const socialLinks = mergeSocialLinks(
+        target.socialLinks as SocialLinksMap | undefined,
+        fetched?.socialLinks,
+      );
+
       const companyName =
         target.companyName?.trim() ||
         fetched?.companyName ||
@@ -145,6 +156,7 @@ export class OutreachDiscoveryService {
         segment: target.segment,
         detectedStack,
         evidenceHooks: validHooks,
+        socialLinks,
         contactEmail: target.contactEmail ?? null,
         contactName: target.contactName ?? null,
         contactRole: target.contactRole ?? null,
@@ -160,6 +172,7 @@ export class OutreachDiscoveryService {
     companyName?: string;
     detectedStack: string[];
     evidenceHooks: EvidenceHook[];
+    socialLinks: SocialLinksMap;
     language: OutreachLanguage;
   }> {
     try {
@@ -174,7 +187,7 @@ export class OutreachDiscoveryService {
       }).finally(() => clearTimeout(timeout));
 
       if (!res.ok) {
-        return { detectedStack: [], evidenceHooks: [], language: 'en' };
+        return { detectedStack: [], evidenceHooks: [], socialLinks: {}, language: 'en' };
       }
 
       const html = await res.text();
@@ -188,7 +201,7 @@ export class OutreachDiscoveryService {
         },
         OutreachDiscoveryService.name,
       );
-      return { detectedStack: [], evidenceHooks: [], language: 'en' };
+      return { detectedStack: [], evidenceHooks: [], socialLinks: {}, language: 'en' };
     }
   }
 }
@@ -200,6 +213,7 @@ export function parseHtmlSignals(
   companyName?: string;
   detectedStack: string[];
   evidenceHooks: EvidenceHook[];
+  socialLinks: SocialLinksMap;
   language: OutreachLanguage;
 } {
   const $ = cheerio.load(html);
@@ -211,6 +225,17 @@ export function parseHtmlSignals(
   ).trim();
   const h1 = $('h1').first().text().trim();
   const langAttr = ($('html').attr('lang') ?? '').toLowerCase();
+
+  // Extraer links a redes sociales antes de limpiar el DOM.
+  const socialLinks: SocialLinksMap = {};
+  $('a[href]').each((_, el) => {
+    const href = $(el).attr('href');
+    if (!href) return;
+    const classified = classifySocialUrl(href);
+    if (classified && !socialLinks[classified.platform]) {
+      socialLinks[classified.platform] = classified.url;
+    }
+  });
 
   $('script, style, noscript').remove();
   const bodyText = $('body').text().replace(/\s+/g, ' ').trim();
@@ -251,6 +276,7 @@ export function parseHtmlSignals(
     companyName: companyName || undefined,
     detectedStack: [...new Set(detectedStack)],
     evidenceHooks: filterVerifiableHooks(evidenceHooks),
+    socialLinks,
     language,
   };
 }

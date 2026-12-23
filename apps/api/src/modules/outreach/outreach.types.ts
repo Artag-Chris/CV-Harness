@@ -124,6 +124,7 @@ export const DiscoveryTargetSchema = z.object({
   segment: z.enum(OUTREACH_SEGMENTS).default('ai_startup'),
   detectedStack: z.array(z.string().min(1)).optional(),
   evidenceHooks: z.array(EvidenceHookSchema).optional(),
+  socialLinks: z.record(z.string(), z.string()).optional(),
   contactEmail: z.string().email().optional(),
   contactName: z.string().min(1).optional(),
   contactRole: z.string().min(1).optional(),
