@@ -155,6 +155,31 @@ describe('OutreachProfilerService', () => {
     expect(result.matchedStrengths.map((s) => s.skill)).toEqual(['nestjs']);
     expect(result.honestGaps.map((g) => g.skill)).toEqual(['elixir']);
   });
+
+  it('hace fallback determinístico si el LLM lanza error (ej. HTTP 402 Insufficient Balance)', async () => {
+    const failingLlm = {
+      name: 'deepseek',
+      json: () => Promise.reject(new Error('DeepSeek HTTP 402: Insufficient Balance')),
+    };
+    const profiler = new OutreachProfilerService(failingLlm as never);
+    const result = await profiler.profileCompany({
+      domain: 'rmsoft.com.co',
+      companyName: 'RMSOFT',
+      websiteUrl: 'https://www.rmsoft.com.co/',
+      countryRegion: 'Pereira / Eje Cafetero, Colombia',
+      language: 'es',
+      segment: 'local_colombia',
+      detectedStack: ['typescript', 'postgresql'],
+      evidenceHooks: [{ fact: 'Desarrollo de software', url: 'https://www.rmsoft.com.co/' }],
+      contactEmail: null,
+      contactName: null,
+      contactRole: null,
+      sourceQuery: 'local_colombia',
+    });
+
+    expect(result.source).toBe('rules');
+    expect(result.fitScore).toBeGreaterThanOrEqual(0);
+  });
 });
 
 describe('OutreachComposerService', () => {

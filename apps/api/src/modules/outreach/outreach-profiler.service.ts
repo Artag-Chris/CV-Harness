@@ -66,32 +66,37 @@ export class OutreachProfilerService {
     const evidenceHooks = filterVerifiableHooks(candidate.evidenceHooks);
     const ruleResult = this.evaluateDeterministic(candidate, evidenceHooks, profile);
 
-    const llmRaw = await this.llm.json(
-      PROFILER_SYSTEM_PROMPT,
-      JSON.stringify(
-        {
-          company: {
-            name: candidate.companyName,
-            domain: candidate.domain,
-            segment: candidate.segment,
-            language: candidate.language,
-            detected_stack: candidate.detectedStack,
-            evidence_hooks: evidenceHooks,
+    let llmRaw: Record<string, unknown> | null = null;
+    try {
+      llmRaw = await this.llm.json(
+        PROFILER_SYSTEM_PROMPT,
+        JSON.stringify(
+          {
+            company: {
+              name: candidate.companyName,
+              domain: candidate.domain,
+              segment: candidate.segment,
+              language: candidate.language,
+              detected_stack: candidate.detectedStack,
+              evidence_hooks: evidenceHooks,
+            },
+            candidate: {
+              confirmed_production_stack: profile.confirmed_production_stack,
+              case_studies: profile.case_studies.map((c) => ({
+                name: c.name,
+                stack: c.stack,
+              })),
+              timezone: profile.timezone,
+            },
           },
-          candidate: {
-            confirmed_production_stack: profile.confirmed_production_stack,
-            case_studies: profile.case_studies.map((c) => ({
-              name: c.name,
-              stack: c.stack,
-            })),
-            timezone: profile.timezone,
-          },
-        },
-        null,
-        2,
-      ),
-      { stage: 'outreach-profiler', maxTokens: 800 },
-    );
+          null,
+          2,
+        ),
+        { stage: 'outreach-profiler', maxTokens: 800 },
+      );
+    } catch {
+      return ruleResult;
+    }
 
     if (!llmRaw) {
       return ruleResult;

@@ -54,29 +54,34 @@ export class OutreachComposerService {
     const sequenceStep: 1 | 2 = input.sequenceStep === 2 ? 2 : 1;
     const fallback = this.composeTemplate(input, profile, sequenceStep);
 
-    const llmRaw = await this.llm.json(
-      COMPOSER_SYSTEM_PROMPT,
-      JSON.stringify(
-        {
-          language: input.language,
-          sequence_step: sequenceStep,
-          company_name: input.companyName,
-          contact_name: input.contactName ?? null,
-          evidence_hooks: input.profiled.evidenceHooks.slice(0, 2),
-          case_studies: input.profiled.recommendedCaseStudies.slice(0, 2).map((c) => ({
-            name: c.name,
-            summary: input.language === 'es' ? c.summary_es : c.summary_en,
-          })),
-          honest_gaps: input.profiled.honestGaps.slice(0, 2),
-          portfolio_url: profile.portfolio_url,
-          linkedin_url: profile.linkedin_url,
-          candidate_name: profile.candidate_name,
-        },
-        null,
-        2,
-      ),
-      { stage: 'outreach-composer', maxTokens: 450 },
-    );
+    let llmRaw: Record<string, unknown> | null = null;
+    try {
+      llmRaw = await this.llm.json(
+        COMPOSER_SYSTEM_PROMPT,
+        JSON.stringify(
+          {
+            language: input.language,
+            sequence_step: sequenceStep,
+            company_name: input.companyName,
+            contact_name: input.contactName ?? null,
+            evidence_hooks: input.profiled.evidenceHooks.slice(0, 2),
+            case_studies: input.profiled.recommendedCaseStudies.slice(0, 2).map((c) => ({
+              name: c.name,
+              summary: input.language === 'es' ? c.summary_es : c.summary_en,
+            })),
+            honest_gaps: input.profiled.honestGaps.slice(0, 2),
+            portfolio_url: profile.portfolio_url,
+            linkedin_url: profile.linkedin_url,
+            candidate_name: profile.candidate_name,
+          },
+          null,
+          2,
+        ),
+        { stage: 'outreach-composer', maxTokens: 450 },
+      );
+    } catch {
+      return fallback;
+    }
 
     if (
       llmRaw &&
